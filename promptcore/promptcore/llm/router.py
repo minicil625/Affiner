@@ -90,6 +90,13 @@ class LLMRouter:
             except Exception:
                 pass
 
+    def reset_state(self) -> None:
+        """Clear auth disables, unavailable model flags, and cooldowns after config/key reload."""
+        with self._lock:
+            self._disabled_auth.clear()
+            self._unavailable_models.clear()
+            self._cooldown_until.clear()
+
     def _resolve_chain_entry(self, entry: str, idx: int) -> RouteCandidate | None:
         if "." not in entry:
             return None
@@ -111,6 +118,7 @@ class LLMRouter:
         self,
         mode: str,
         estimated_tokens: int = 250,
+        exclude_providers: set[str] | None = None,
     ) -> list[RouteCandidate]:
         """
         Return the filtered and latency-ranked candidate list for `mode` (§4.5).
@@ -118,6 +126,7 @@ class LLMRouter:
         if not self.settings.privacy.allow_cloud_text:
             return []
 
+        excluded = {p.strip().lower() for p in exclude_providers} if exclude_providers else set()
         route_cfg: ModeRouteConfig = getattr(self.settings.routing, mode)
         now = time.monotonic()
         valid: list[RouteCandidate] = []
@@ -126,6 +135,8 @@ class LLMRouter:
             for idx, entry in enumerate(route_cfg.chain):
                 cand = self._resolve_chain_entry(entry, idx)
                 if cand is None:
+                    continue
+                if cand.provider in excluded:
                     continue
                 prov_cfg = self.settings.providers.get(cand.provider)
                 if not prov_cfg or not prov_cfg.enabled:
@@ -226,6 +237,7 @@ class LLMRouter:
         stop: list[str] | None = None,
         early_abort_check: EarlyAbortCheck | None = None,
         post_guard: Callable[[LLMResult], bool] | None = None,
+        exclude_providers: set[str] | None = None,
     ) -> LLMResult:
         """
         Execute `mode` across the candidate chain with hedging, failover, and post-generation guards.
@@ -235,7 +247,14 @@ class LLMRouter:
         total_budget_s = route_cfg.timeout_ms / 1000.0
         est_tokens = max(64, (len(system) + len(user)) // 4 + max_tokens)
 
-        candidates = self.get_candidates(mode, estimated_tokens=est_tokens)
+        candidates = self.get_candidates(
+            mode,
+            estimated_tokens=est_tokens,
+            exclude_providers=exclude_providers,
+        )
+        if not candidates and exclude_providers:
+            # If excluding previous provider left no candidates, allow remaining healthy candidates
+            candidates = self.get_candidates(mode, estimated_tokens=est_tokens)
         if not candidates:
             raise LLMError(f"No available cloud providers for mode '{mode}'")
 
@@ -418,17 +437,21 @@ class LLMRouter:
                 except LLMError as exc:
                     self._handle_provider_error(exc)
                     # Immediately fail over to secondary without waiting
-                    return self._call_single(
-                        candidate=secondary,
-                        route_cfg=route_cfg,
-                        system=system,
-                        user=user,
-                        json_schema=json_schema,
-                        max_tokens=max_tokens,
-                        stop=stop,
-                        timeout_s=max(0.1, remaining_s - hedge_delay_s),
-                        early_abort_check=early_abort_check,
-                    )
+                    try:
+                        return self._call_single(
+                            candidate=secondary,
+                            route_cfg=route_cfg,
+                            system=system,
+                            user=user,
+                            json_schema=json_schema,
+                            max_tokens=max_tokens,
+                            stop=stop,
+                            timeout_s=max(0.1, remaining_s - hedge_delay_s),
+                            early_abort_check=early_abort_check,
+                        )
+                    except LLMError as sec_exc:
+                        self._handle_provider_error(sec_exc)
+                        raise
 
             # Case 2: First token arrived in time during streaming -> wait for primary to finish
             if fired_in_time and route_cfg.hedge.trigger == "first_token":
@@ -438,20 +461,25 @@ class LLMRouter:
                     cancel_primary.set()
                     if isinstance(exc, LLMError):
                         self._handle_provider_error(exc)
-                    return self._call_single(
-                        candidate=secondary,
-                        route_cfg=route_cfg,
-                        system=system,
-                        user=user,
-                        json_schema=json_schema,
-                        max_tokens=max_tokens,
-                        stop=stop,
-                        timeout_s=max(0.1, remaining_s - hedge_delay_s),
-                        early_abort_check=early_abort_check,
-                    )
+                    try:
+                        return self._call_single(
+                            candidate=secondary,
+                            route_cfg=route_cfg,
+                            system=system,
+                            user=user,
+                            json_schema=json_schema,
+                            max_tokens=max_tokens,
+                            stop=stop,
+                            timeout_s=max(0.1, remaining_s - hedge_delay_s),
+                            early_abort_check=early_abort_check,
+                        )
+                    except LLMError as sec_exc:
+                        self._handle_provider_error(sec_exc)
+                        raise
 
             # Case 3: Hedge delay elapsed without first token / full response -> launch secondary in parallel!
             rem_after_hedge = max(0.1, remaining_s - hedge_delay_s)
+            est_in_tokens = max(16, (len(system) + len(user)) // 4)
 
             def _run_secondary() -> LLMResult:
                 res = self._call_single(
@@ -485,8 +513,22 @@ class LLMRouter:
                         winner = d.result()
                         if d is fut_primary:
                             cancel_secondary.set()
+                            # §4.5: Both hedged requests count toward usage
+                            self.rate_limiter.record_usage(
+                                provider=secondary.provider,
+                                model=secondary.model,
+                                input_tokens=est_in_tokens,
+                                output_tokens=0,
+                            )
                         else:
                             cancel_primary.set()
+                            # §4.5: Both hedged requests count toward usage
+                            self.rate_limiter.record_usage(
+                                provider=primary.provider,
+                                model=primary.model,
+                                input_tokens=est_in_tokens,
+                                output_tokens=0,
+                            )
                         return winner
                     except LLMError as exc:
                         self._handle_provider_error(exc)

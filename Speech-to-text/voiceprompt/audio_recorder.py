@@ -1,0 +1,236 @@
+"""
+Low-latency microphone recorder with a 300 ms pre-roll ring buffer, 200 ms post-roll,
+live RMS level meter, incremental chunk extraction, and automatic stream recovery on
+microphone disconnect or default-device change (Task 1.1, Task 1.4, Task 6.1).
+"""
+
+from __future__ import annotations
+
+import collections
+import logging
+import threading
+import time
+from collections.abc import Callable
+from typing import Any, Final
+
+import numpy as np
+
+from voiceprompt.config import RecordingConfig
+from voiceprompt.vad import FRAME_SAMPLES, SAMPLE_RATE
+
+logger = logging.getLogger(__name__)
+
+BLOCK_DURATION_MS: Final[float] = (FRAME_SAMPLES / SAMPLE_RATE) * 1000.0  # 32 ms
+
+
+class AudioRecorder:
+    """
+    Manages a persistent 16 kHz mono `float32` `sounddevice.InputStream` with a ring buffer
+    so the first and last syllables of push-to-talk utterances are never clipped.
+    """
+
+    def __init__(
+        self,
+        config: RecordingConfig | None = None,
+        on_level: Callable[[float], None] | None = None,
+        on_error: Callable[[str], None] | None = None,
+    ) -> None:
+        self.config = config or RecordingConfig()
+        self.on_level = on_level
+        self.on_error = on_error
+
+        self._pre_roll_blocks = max(1, int(round(self.config.pre_roll_ms / BLOCK_DURATION_MS)))
+        self._ring_buffer: collections.deque[np.ndarray] = collections.deque(
+            maxlen=self._pre_roll_blocks
+        )
+        self._active_frames: list[np.ndarray] = []
+        self._total_recorded_samples: int = 0
+        self._recording = False
+        self._lock = threading.Lock()
+        self._stream: Any = None
+        self._stream_healthy = False
+
+    @property
+    def is_recording(self) -> bool:
+        with self._lock:
+            return self._recording
+
+    def update_config(self, new_config: RecordingConfig) -> None:
+        device_changed = new_config.device != self.config.device
+        self.config = new_config
+        self._pre_roll_blocks = max(1, int(round(self.config.pre_roll_ms / BLOCK_DURATION_MS)))
+        with self._lock:
+            self._ring_buffer = collections.deque(
+                self._ring_buffer,
+                maxlen=self._pre_roll_blocks,
+            )
+        if device_changed and self._stream is not None:
+            self.reopen_stream()
+
+    def ensure_stream(self) -> bool:
+        """Open (or reopen after device disconnect) the persistent 16 kHz InputStream (Task 6.1)."""
+        if self._stream is not None and self._stream_healthy:
+            try:
+                if bool(self._stream.active):
+                    return True
+            except Exception:
+                pass
+
+        return self.reopen_stream()
+
+    def reopen_stream(self) -> bool:
+        self.close_stream()
+        try:
+            import sounddevice as sd
+
+            dev = None if self.config.device in ("default", "", None) else self.config.device
+            stream = sd.InputStream(
+                samplerate=SAMPLE_RATE,
+                channels=1,
+                dtype="float32",
+                blocksize=FRAME_SAMPLES,
+                device=dev,
+                callback=self._audio_callback,
+            )
+            stream.start()
+            self._stream = stream
+            self._stream_healthy = True
+            logger.debug("Opened sounddevice InputStream (16 kHz mono, blocksize=%d)", FRAME_SAMPLES)
+            return True
+        except Exception as exc:
+            self._stream_healthy = False
+            logger.warning("Could not open microphone stream: %s", exc)
+            if self.on_error:
+                try:
+                    self.on_error("Microphone unavailable — check audio device")
+                except Exception:
+                    pass
+            return False
+
+    def close_stream(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        self._stream_healthy = False
+
+    def _audio_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+        if status:
+            logger.debug("sounddevice callback status: %s", status)
+        block = np.asarray(indata[:, 0] if indata.ndim > 1 else indata, dtype=np.float32).copy()
+        self.feed_block(block)
+
+    def feed_block(self, block: np.ndarray) -> None:
+        """
+        Feed a single 1-D `float32` audio block into the ring buffer or active recording.
+        Exposed as a public method so tests can deterministically feed synthetic audio blocks
+        without requiring a physical microphone.
+        """
+        arr = np.asarray(block, dtype=np.float32).reshape(-1)
+        if arr.size == 0:
+            return
+
+        max_samples = int(self.config.max_seconds * SAMPLE_RATE)
+        is_rec = False
+        with self._lock:
+            if self._recording:
+                is_rec = True
+                remaining = max_samples - self._total_recorded_samples
+                if remaining > 0:
+                    clipped = arr[:remaining]
+                    self._active_frames.append(clipped)
+                    self._total_recorded_samples += clipped.size
+            else:
+                self._ring_buffer.append(arr)
+
+        if is_rec and self.on_level is not None:
+            rms = float(np.sqrt(np.mean(np.square(arr)) + 1e-12))
+            level = min(1.0, rms * 8.0)
+            try:
+                self.on_level(level)
+            except Exception:
+                pass
+
+    def start(self) -> bool:
+        """
+        Begin recording, prepending the ~300 ms pre-roll ring buffer (Task 1.1).
+        """
+        self.ensure_stream()
+        with self._lock:
+            if self._recording:
+                return True
+            self._active_frames = list(self._ring_buffer)
+            self._ring_buffer.clear()
+            self._total_recorded_samples = sum(chunk.size for chunk in self._active_frames)
+            self._recording = True
+        return True
+
+    def cancel(self) -> None:
+        """Abort an in-progress recording without returning audio (e.g. Ctrl+Win+<other key>)."""
+        with self._lock:
+            self._recording = False
+            self._active_frames.clear()
+            self._total_recorded_samples = 0
+
+    def peek_active_audio(self) -> np.ndarray:
+        """Return a copy of currently accumulated active recording samples for incremental VAD."""
+        with self._lock:
+            if not self._recording or not self._active_frames:
+                return np.zeros(0, dtype=np.float32)
+            return np.concatenate(self._active_frames).astype(np.float32, copy=False)
+
+    def pop_prefix_samples(self, num_samples: int) -> np.ndarray:
+        """
+        Remove and return the first `num_samples` from the active recording buffer
+        for incremental STT (Task 1.4) while recording continues uninterrupted.
+        """
+        if num_samples <= 0:
+            return np.zeros(0, dtype=np.float32)
+        with self._lock:
+            if not self._active_frames:
+                return np.zeros(0, dtype=np.float32)
+            combined = np.concatenate(self._active_frames).astype(np.float32, copy=False)
+            if num_samples >= combined.size:
+                self._active_frames = []
+                prefix = combined
+            else:
+                prefix = combined[:num_samples]
+                self._active_frames = [combined[num_samples:]]
+            return prefix
+
+    def stop(self, apply_post_roll: bool = True) -> np.ndarray:
+        """
+        Wait `post_roll_ms` (200 ms) so the final syllable isn't clipped, stop recording,
+        and return the 1-D `float32` waveform. Clips shorter than `min_seconds` (0.3 s)
+        return an empty array (Task 1.1).
+        """
+        if apply_post_roll and self.config.post_roll_ms > 0 and self._stream is not None:
+            time.sleep(self.config.post_roll_ms / 1000.0)
+
+        with self._lock:
+            self._recording = False
+            frames = self._active_frames
+            self._active_frames = []
+            self._total_recorded_samples = 0
+
+        if not frames:
+            return np.zeros(0, dtype=np.float32)
+
+        audio = np.concatenate(frames).astype(np.float32, copy=False)
+        min_samples = int(self.config.min_seconds * SAMPLE_RATE)
+        if audio.size < min_samples:
+            logger.debug(
+                "Discarding short audio clip (%.2fs < %.2fs)",
+                audio.size / SAMPLE_RATE,
+                self.config.min_seconds,
+            )
+            return np.zeros(0, dtype=np.float32)
+
+        max_samples = int(self.config.max_seconds * SAMPLE_RATE)
+        if audio.size > max_samples:
+            audio = audio[:max_samples]
+
+        return audio

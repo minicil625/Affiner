@@ -1,0 +1,262 @@
+"""
+Unit tests for VoicePrompt AI audio pipeline, Silero/energy VAD, STT hallucination guards,
+confidence-aware `FastPathSignals`, `STTRouter` failover/cooldowns/privacy gates,
+Push-to-Talk state machine, and chaos/hardening recovery (Tasks 1.1–1.6, 2.3, 6.1, 6.2).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from promptcore.llm.rate_limiter import RateLimiter
+from promptcore.rules.pipeline import RulePipeline
+from voiceprompt.audio_recorder import AudioRecorder
+from voiceprompt.config import AppSettings, HotkeysConfig, RecordingConfig, save_config_field
+from voiceprompt.hotkeys import VoiceHotkeyManager
+from voiceprompt.stt.base import (
+    STTAuthError,
+    STTRateLimitError,
+    STTUnavailableError,
+    SegmentInfo,
+    TranscriptResult,
+    WordConfidence,
+    build_vocab_prompt,
+)
+from voiceprompt.stt.guards import apply_stt_guards
+from voiceprompt.stt.router import STTRouter
+from voiceprompt.stt.signals import compute_stt_signals
+from voiceprompt.vad import SAMPLE_RATE, VADProcessor, encode_flac
+
+
+class _FakeSTTBackend:
+    def __init__(
+        self,
+        name: str,
+        result: TranscriptResult | Exception,
+        is_healthy: bool = True,
+    ) -> None:
+        self.name = name
+        self._result = result
+        self._healthy = is_healthy
+        self.calls: int = 0
+
+    def healthy(self) -> bool:
+        return self._healthy
+
+    def transcribe(
+        self,
+        audio: np.ndarray | bytes,
+        vocab_prompt: str = "",
+        sample_rate: int = SAMPLE_RATE,
+    ) -> TranscriptResult:
+        self.calls += 1
+        if isinstance(self._result, Exception):
+            raise self._result
+        return self._result
+
+
+def _make_speech_plus_silence_audio() -> np.ndarray:
+    """Create 0.5s silence + 0.6s tone + 1.0s pause + 0.6s tone + 0.5s silence at 16 kHz."""
+    sil_half = np.zeros(int(0.5 * SAMPLE_RATE), dtype=np.float32)
+    sil_one = np.zeros(int(1.0 * SAMPLE_RATE), dtype=np.float32)
+    t = np.linspace(0.0, 0.6, int(0.6 * SAMPLE_RATE), endpoint=False, dtype=np.float32)
+    speech = (0.25 * np.sin(2.0 * np.pi * 240.0 * t)).astype(np.float32)
+    return np.concatenate([sil_half, speech, sil_one, speech, sil_half])
+
+
+def test_vad_rejects_silence_and_trims_long_pauses() -> None:
+    vad = VADProcessor(use_silero=False)
+    pure_silence = np.zeros(SAMPLE_RATE * 2, dtype=np.float32)
+    assert vad.has_speech(pure_silence) is False
+    assert vad.trim(pure_silence).size == 0
+
+    clip = _make_speech_plus_silence_audio()
+    assert vad.has_speech(clip) is True
+    trimmed = vad.trim(clip)
+    # Original is 3.2s; trimming 1.0s leading/trailing silence and shortening 1.0s pause -> ~1.6s
+    assert 0 < trimmed.size < clip.size
+    flac_bytes = encode_flac(trimmed)
+    assert len(flac_bytes) > 64
+
+
+def test_audio_recorder_preroll_and_min_duration_filter() -> None:
+    rec = AudioRecorder(
+        config=RecordingConfig(pre_roll_ms=128, post_roll_ms=0, max_seconds=10, min_seconds=0.3)
+    )
+    block = np.ones(512, dtype=np.float32) * 0.1
+
+    # Feed 6 blocks into pre-roll ring buffer (maxlen = 4 blocks for 128 ms)
+    for _ in range(6):
+        rec.feed_block(block)
+
+    rec.start()
+    # Feed 12 blocks during active recording (total = 4 pre-roll + 12 active = 16 blocks = 0.512s)
+    for _ in range(12):
+        rec.feed_block(block)
+
+    audio = rec.stop(apply_post_roll=False)
+    assert audio.size == 16 * 512
+
+    # Very short tap (< 0.3s) is discarded
+    rec.start()
+    rec.feed_block(block)
+    short_audio = rec.stop(apply_post_roll=False)
+    assert short_audio.size == 0
+
+
+def test_stt_guards_filter_no_speech_low_logprob_and_blacklist() -> None:
+    raw = TranscriptResult(
+        text="Thank you for watching. Open app.py now.",
+        segments=[
+            SegmentInfo(text="Thank you for watching.", start=0.0, end=1.0, avg_logprob=-0.2, no_speech_prob=0.1),
+            SegmentInfo(text="Noise segment", start=1.0, end=2.0, avg_logprob=-0.3, no_speech_prob=0.85),
+            SegmentInfo(text="Garbage mumble", start=2.0, end=3.0, avg_logprob=-1.4, no_speech_prob=0.1),
+            SegmentInfo(text="Open app.py in the editor in the editor in the editor", start=3.0, end=5.0, avg_logprob=-0.2, no_speech_prob=0.05),
+        ],
+        backend="groq",
+        audio_seconds=5.0,
+    )
+    guarded = apply_stt_guards(raw)
+    assert guarded.text == "Open app.py in the editor"
+    assert len(guarded.segments) == 1
+
+
+def test_compute_stt_signals_flags_low_confidence_and_misheard_terms() -> None:
+    low_logprob_res = TranscriptResult(
+        text="please configure fast a p i with post gress",
+        segments=[SegmentInfo(text="please configure fast a p i with post gress", avg_logprob=-0.85)],
+        backend="groq",
+    )
+    sig = compute_stt_signals(low_logprob_res, low_confidence_logprob=-0.7)
+    assert sig.low_confidence_words > 0
+    assert sig.can_take_fast_path("balanced") is False
+
+    low_word_prob_res = TranscriptResult(
+        text="open main.py and run tests",
+        word_confidences=[
+            WordConfidence("open", 0.99),
+            WordConfidence("main.py", 0.45),
+            WordConfidence("and", 0.98),
+        ],
+        backend="local_light",
+    )
+    sig2 = compute_stt_signals(low_word_prob_res)
+    assert sig2.low_confidence_words == 1
+
+
+def test_stt_router_429_cooldown_and_failover(tmp_path: Path) -> None:
+    settings = AppSettings()
+    limiter = RateLimiter(usage_file=tmp_path / "usage.json")
+    b_groq = _FakeSTTBackend(
+        "groq",
+        STTRateLimitError("429 rate limit", backend="groq", retry_after_s=45.0),
+    )
+    b_gemini = _FakeSTTBackend(
+        "gemini",
+        TranscriptResult(text="Open app.py and fix the bug.", backend="gemini", model="gemini-2.5-flash-lite"),
+    )
+    notices: list[str] = []
+    router = STTRouter(
+        settings=settings,
+        rate_limiter=limiter,
+        backends={"groq": b_groq, "gemini": b_gemini},
+        on_notice=notices.append,
+    )
+
+    clip = np.ones(16000, dtype=np.float32) * 0.1
+    res = router.transcribe(clip)
+    assert res.backend == "gemini"
+    assert res.text == "Open app.py and fix the bug."
+    assert b_groq.calls == 1
+    assert b_gemini.calls == 1
+    assert any("backup STT" in n for n in notices)
+
+    # Next call skips groq immediately because it is in 429 cooldown
+    res2 = router.transcribe(clip)
+    assert res2.backend == "gemini"
+    assert b_groq.calls == 1
+    assert b_gemini.calls == 2
+
+
+def test_stt_router_privacy_gate_forces_local_and_never_uploads(tmp_path: Path) -> None:
+    settings = AppSettings()
+    settings.stt.allow_cloud_audio = False
+    limiter = RateLimiter(usage_file=tmp_path / "usage.json")
+
+    b_groq = _FakeSTTBackend("groq", TranscriptResult(text="cloud transcript", backend="groq"))
+    b_local = _FakeSTTBackend("local_light", TranscriptResult(text="local transcript", backend="local_light"))
+    router = STTRouter(
+        settings=settings,
+        rate_limiter=limiter,
+        backends={"groq": b_groq, "local_light": b_local},
+    )
+
+    res = router.transcribe(np.ones(8000, dtype=np.float32))
+    assert res.backend == "local_light"
+    assert res.text == "local transcript"
+    assert b_groq.calls == 0
+    assert b_local.calls == 1
+
+    # When local STT is not installed and cloud audio is blocked, raises STTUnavailableError ("Local STT required")
+    b_local_uninstalled = _FakeSTTBackend("local_light", TranscriptResult(text=""), is_healthy=False)
+    notices: list[str] = []
+    router_no_local = STTRouter(
+        settings=settings,
+        rate_limiter=limiter,
+        backends={"groq": b_groq, "local_light": b_local_uninstalled},
+        on_notice=notices.append,
+    )
+    with pytest.raises(STTUnavailableError, match="Local STT required"):
+        router_no_local.transcribe(np.ones(8000, dtype=np.float32))
+    assert b_groq.calls == 0
+    assert "Local STT required" in notices
+
+
+def test_transcript_rule_pipeline_cases() -> None:
+    pipeline = RulePipeline(input_type="transcript")
+    r1 = pipeline.run("um open app dot py and uh fix the bug")
+    assert r1.text == "Open app.py and fix the bug."
+
+    r2 = pipeline.run("git checkout dash b feature slash login")
+    assert r2.text == "`git checkout -b feature/login`"
+
+    r3 = pipeline.run("use sqlite wait actually postgres")
+    assert r3.text == "Use PostgreSQL."
+
+    r4 = pipeline.run("the the function returns none")
+    assert r4.text == "The function returns None."
+
+    # Fuzzy vocabulary hints catch phonetic mis-hearings
+    hints = pipeline.vocab.hints("we use fast api and post gress with cube control")
+    assert "FastAPI" in hints
+    assert "PostgreSQL" in hints
+    assert "kubectl" in hints
+
+
+def test_ptt_cancel_on_extra_key_and_save_config_preserves_comments(tmp_path: Path) -> None:
+    events = []
+    mgr = VoiceHotkeyManager(HotkeysConfig(), on_trigger=events.append)
+    # Press Ctrl+Win, then immediately press 'd' (Ctrl+Win+D virtual desktop switch) before 120ms expires
+    mgr.handle_ptt_combo_state(combo_active=True, extra_key_pressed=False)
+    mgr.handle_ptt_combo_state(combo_active=True, extra_key_pressed=True)
+    mgr.handle_ptt_combo_state(combo_active=False, extra_key_pressed=False)
+    assert events == []
+
+    # Verify save_config_field preserves YAML comments
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        "# Top comment\nstt:\n  # Keep this comment\n  profile: stt_cloud\n  allow_cloud_audio: true\n",
+        encoding="utf-8",
+    )
+    assert save_config_field(cfg_file, "stt", "allow_cloud_audio", False) is True
+    updated = cfg_file.read_text(encoding="utf-8")
+    assert "# Top comment" in updated
+    assert "# Keep this comment" in updated
+    assert "allow_cloud_audio: false" in updated
+
+    prompt_str = build_vocab_prompt(["FastAPI", "PostgreSQL", "kubectl"], context_tail="previous sentence words")
+    assert "previous sentence words" in prompt_str
+    assert "FastAPI" in prompt_str

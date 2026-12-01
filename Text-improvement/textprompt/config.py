@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -118,7 +121,52 @@ def get_textprompt_appdata_dir() -> Path:
 
 
 def get_project_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
+
+
+def get_bundled_resource_dir() -> Path:
+    """Return PyInstaller `_MEIPASS` extraction dir when frozen, or project root in dev."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(getattr(sys, "_MEIPASS")).resolve()
+    return get_project_root()
+
+
+def get_user_config_dir() -> Path:
+    """
+    Return the writable directory for `config.yaml`, `vocabulary.txt`, and `shorthand.txt`.
+    In source/dev mode (or portable writable directory), uses `get_project_root()`.
+    When frozen in a non-writable directory (e.g. `Program Files`), copies bundled default
+    files to `%APPDATA%\\TextPrompt` on first run and uses that directory.
+    """
+    proj = get_project_root()
+    if not getattr(sys, "frozen", False):
+        return proj
+
+    # If the executable directory already has config.yaml and is writable, support portable mode
+    test_file = proj / ".write_test"
+    try:
+        test_file.touch()
+        test_file.unlink()
+        if (proj / "config.yaml").exists():
+            return proj
+    except OSError:
+        pass
+
+    user_dir = get_textprompt_appdata_dir()
+    bundle_dir = get_bundled_resource_dir()
+    for fname in ("config.yaml", "vocabulary.txt", "shorthand.txt"):
+        target = user_dir / fname
+        if not target.exists():
+            for candidate_src in (proj / fname, bundle_dir / fname):
+                if candidate_src.exists():
+                    try:
+                        shutil.copy2(candidate_src, target)
+                    except OSError:
+                        pass
+                    break
+    return user_dir
 
 
 def load_app_settings(
@@ -158,15 +206,63 @@ def load_app_settings(
         return AppSettings()
 
 
+def _format_yaml_scalar(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return f'"{value}"' if isinstance(value, str) else yaml.safe_dump(value).strip()
+
+
 def save_config_field(
     config_path: Path | str | None,
     section: str,
     key: str,
     value: Any,
 ) -> bool:
-    """Update a single key in `config.yaml` (e.g., active default mode or privacy toggle)."""
-    cfg_file = Path(config_path) if config_path else (get_project_root() / "config.yaml")
+    """
+    Update a single `section.key` in `config.yaml` while preserving all user comments
+    and formatting when the file already exists.
+    """
+    cfg_file = Path(config_path) if config_path else (get_user_config_dir() / "config.yaml")
     try:
+        if cfg_file.exists():
+            raw_text = cfg_file.read_text(encoding="utf-8")
+            lines = raw_text.splitlines(keepends=True)
+            sec_header_re = re.compile(rf"^({re.escape(section)}\s*:\s*(?:#.*)?\r?\n?)$")
+            top_level_re = re.compile(r"^[A-Za-z0-9_]+\s*:")
+            key_line_re = re.compile(rf"^(\s+{re.escape(key)}\s*:\s*)([^\r\n#]*?)(\s*(?:#.*)?\r?\n?)$")
+
+            in_section = False
+            replaced = False
+            scalar_str = _format_yaml_scalar(value)
+            for idx, line in enumerate(lines):
+                if not in_section:
+                    if sec_header_re.match(line):
+                        in_section = True
+                else:
+                    if top_level_re.match(line):
+                        # Reached next top-level section without finding key; insert before it
+                        lines.insert(idx, f"  {key}: {scalar_str}\n")
+                        replaced = True
+                        break
+                    m_key = key_line_re.match(line)
+                    if m_key:
+                        prefix, _, trailing = m_key.groups()
+                        lines[idx] = f"{prefix}{scalar_str}{trailing}"
+                        replaced = True
+                        break
+
+            if in_section and not replaced:
+                if lines and not lines[-1].endswith(("\n", "\r")):
+                    lines[-1] += "\n"
+                lines.append(f"  {key}: {scalar_str}\n")
+                replaced = True
+
+            if replaced:
+                cfg_file.write_text("".join(lines), encoding="utf-8")
+                return True
+
         data = load_yaml_dict(cfg_file) if cfg_file.exists() else {}
         sec_dict = data.setdefault(section, {})
         if isinstance(sec_dict, dict):
@@ -192,7 +288,13 @@ class _DebouncedReloadHandler(FileSystemEventHandler):
         self.callback = callback
         self.debounce_s = debounce_s
         self._last_fired: dict[str, float] = {}
+        self._suppressed_until: dict[str, float] = {}
         self._lock = threading.Lock()
+
+    def suppress(self, filename: str, duration_s: float = 0.8) -> None:
+        """Temporarily ignore watchdog events for `filename` caused by an internal self-save."""
+        with self._lock:
+            self._suppressed_until[filename.lower()] = time.monotonic() + duration_s
 
     def on_modified(self, event: FileSystemEvent) -> None:
         if event.is_directory:
@@ -203,6 +305,8 @@ class _DebouncedReloadHandler(FileSystemEventHandler):
             return
         now = time.monotonic()
         with self._lock:
+            if now < self._suppressed_until.get(fname, 0.0):
+                return
             last = self._last_fired.get(fname, 0.0)
             if (now - last) < self.debounce_s:
                 return
@@ -228,16 +332,23 @@ class ConfigWatcher:
         appdata_dir: Path | None = None,
         on_file_changed: Callable[[Path], None] | None = None,
     ) -> None:
-        self.project_dir = project_dir or get_project_root()
+        self.project_dir = project_dir or get_user_config_dir()
         self.appdata_dir = appdata_dir or get_appdata_dir()
         self.on_file_changed = on_file_changed
         self._observer: Observer | None = None
+        self._handler: _DebouncedReloadHandler | None = None
+
+    def suppress_file(self, filename: str, duration_s: float = 0.8) -> None:
+        """Suppress watchdog reload notifications for `filename` during internal writes."""
+        if self._handler is not None:
+            self._handler.suppress(filename, duration_s=duration_s)
 
     def start(self) -> None:
         if self._observer is not None or self.on_file_changed is None:
             return
         watched_names = {"config.yaml", "vocabulary.txt", "shorthand.txt", "providers.yaml"}
         handler = _DebouncedReloadHandler(watched_names, self.on_file_changed)
+        self._handler = handler
         obs = Observer()
         if self.project_dir.exists():
             obs.schedule(handler, str(self.project_dir), recursive=False)

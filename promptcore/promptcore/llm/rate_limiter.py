@@ -58,8 +58,11 @@ class RateLimiter:
 
         # In-memory sliding 60-second windows: provider -> list of (timestamp, tokens)
         self._minute_events: dict[str, list[tuple[float, int]]] = {}
-        # Live remaining overrides from provider response headers: provider -> (timestamp, rem_reqs, rem_toks)
-        self._header_overrides: dict[str, tuple[float, int | None, int | None]] = {}
+        # Live remaining overrides from provider response headers:
+        # provider -> (timestamp, rem_rpm, rem_rpd, rem_tpm, rem_tpd)
+        self._header_overrides: dict[
+            str, tuple[float, int | None, int | None, int | None, int | None]
+        ] = {}
 
     def _prune_minute_window(self, provider: str, now: float) -> list[tuple[float, int]]:
         events = self._minute_events.get(provider, [])
@@ -109,11 +112,15 @@ class RateLimiter:
             # 1. Check live header overrides if fresh (< 45 seconds old)
             override = self._header_overrides.get(norm)
             if override is not None:
-                ts, rem_req, rem_tok = override
+                ts, rem_rpm, rem_rpd, rem_tpm, rem_tpd = override
                 if (now - ts) < 45.0:
-                    if rem_req is not None and rem_req <= max(1, int(lim.rpm * margin)):
+                    if rem_rpm is not None and rem_rpm <= max(1, int(lim.rpm * margin)):
                         return False
-                    if rem_tok is not None and rem_tok < max(estimated_tokens, int(lim.tpm * margin)):
+                    if rem_rpd is not None and rem_rpd <= max(1, int(lim.rpd * margin)):
+                        return False
+                    if rem_tpm is not None and rem_tpm < max(estimated_tokens, int(lim.tpm * margin)):
+                        return False
+                    if rem_tpd is not None and rem_tpd < max(estimated_tokens, int(lim.tpd * margin)):
                         return False
 
             # 2. Check in-memory 60s window (RPM / TPM)
@@ -163,18 +170,25 @@ class RateLimiter:
             events.append((now, total_tokens))
 
             if headers:
-                rem_req = _parse_int_header(
+                lim = self.limits.get(norm, ProviderLimits())
+                rem_rpm = _parse_int_header(headers, "x-ratelimit-remaining-requests-minute")
+                rem_rpd = _parse_int_header(headers, "x-ratelimit-remaining-requests-day")
+                generic_req = _parse_int_header(headers, "x-ratelimit-remaining-requests")
+                if generic_req is not None and rem_rpm is None and rem_rpd is None:
+                    # On Groq, x-ratelimit-remaining-requests is RPD; classify by scale vs lim.rpm
+                    if norm == "groq" or generic_req > lim.rpm:
+                        rem_rpd = generic_req
+                    else:
+                        rem_rpm = generic_req
+
+                rem_tpm = _parse_int_header(
                     headers,
-                    "x-ratelimit-remaining-requests",
-                    "x-ratelimit-remaining-requests-day",
-                )
-                rem_tok = _parse_int_header(
-                    headers,
-                    "x-ratelimit-remaining-tokens",
                     "x-ratelimit-remaining-tokens-minute",
+                    "x-ratelimit-remaining-tokens",
                 )
-                if rem_req is not None or rem_tok is not None:
-                    self._header_overrides[norm] = (now, rem_req, rem_tok)
+                rem_tpd = _parse_int_header(headers, "x-ratelimit-remaining-tokens-day")
+                if any(v is not None for v in (rem_rpm, rem_rpd, rem_tpm, rem_tpd)):
+                    self._header_overrides[norm] = (now, rem_rpm, rem_rpd, rem_tpm, rem_tpd)
 
         today = _utc_day_str(now)
         try:

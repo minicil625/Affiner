@@ -13,8 +13,9 @@ import logging
 import queue
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ WS_EX_TOPMOST: Final[int] = 0x00000008
 WS_EX_NOACTIVATE: Final[int] = 0x08000000
 SW_SHOWNOACTIVATE: Final[int] = 4
 SW_HIDE: Final[int] = 0
+MONITOR_DEFAULTTONEAREST: Final[int] = 2
 
 
 if IS_WINDOWS:
@@ -45,6 +47,42 @@ if IS_WINDOWS:
             ("hwndCaret", wintypes.HWND),
             ("rcCaret", wintypes.RECT),
         ]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", wintypes.RECT),
+            ("rcWork", wintypes.RECT),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+
+def get_monitor_work_area(point: tuple[int, int] | None = None) -> tuple[int, int, int, int] | None:
+    """
+    Return `(left, top, right, bottom)` work area of the monitor containing `point`
+    (or the current cursor position if `point` is None) so multi-monitor setups
+    never clamp the overlay pill to the primary monitor.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        if point is not None:
+            pt = wintypes.POINT(point[0], point[1])
+        else:
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+        hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        if not hmon:
+            return None
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return None
+        r = mi.rcWork
+        return int(r.left), int(r.top), int(r.right), int(r.bottom)
+    except Exception:
+        return None
 
 
 def get_caret_screen_position() -> tuple[int, int] | None:
@@ -71,16 +109,17 @@ def get_caret_screen_position() -> tuple[int, int] | None:
 
 @dataclass
 class _OverlayCommand:
-    kind: str  # "show_progress" | "show_toast" | "hide" | "quit"
+    kind: str  # "show_progress" | "show_toast" | "hide" | "run_callback" | "quit"
     text: str = ""
     delay_ms: int = 0
     duration_ms: int = 1200
     accent_color: str = "#f59e0b"  # amber default
+    callback: Callable[[Any], None] | None = None
 
 
 class StatusOverlay:
     """
-    Thread-safe controller for the non-activating status pill overlay.
+    Thread-safe controller for the non-activating status pill overlay and shared Tkinter UI thread.
     """
 
     def __init__(self, enabled: bool = True) -> None:
@@ -89,13 +128,23 @@ class StatusOverlay:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if not self.enabled or (self._thread is not None and self._thread.is_alive()):
+        if self._thread is not None and self._thread.is_alive():
             return
         self._thread = threading.Thread(target=self._ui_loop, daemon=True, name="status-overlay")
         self._thread.start()
 
     def stop(self) -> None:
         self._cmd_queue.put(_OverlayCommand(kind="quit"))
+
+    def run_on_ui_thread(self, callback: Callable[[Any], None]) -> bool:
+        """
+        Schedule `callback(tk_root)` on the single Tkinter UI thread so modal/top-level dialogs
+        never instantiate a second `tk.Tk()` interpreter on a background thread.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            self._cmd_queue.put(_OverlayCommand(kind="run_callback", callback=callback))
+            return True
+        return False
 
     def show_progress(self, text: str, delay_ms: int = 150) -> None:
         """Show an in-progress pill only if `hide()` hasn't been called within `delay_ms` (Task 5.3)."""
@@ -198,14 +247,20 @@ class StatusOverlay:
                 h = root.winfo_reqheight()
 
                 caret_pos = get_caret_screen_position()
-                screen_w = root.winfo_screenwidth()
-                screen_h = root.winfo_screenheight()
-                if caret_pos is not None:
-                    x = max(16, min(screen_w - w - 16, caret_pos[0]))
-                    y = max(16, min(screen_h - h - 48, caret_pos[1] + 12))
+                mon_rect = get_monitor_work_area(caret_pos)
+                if mon_rect is not None:
+                    m_left, m_top, m_right, m_bottom = mon_rect
                 else:
-                    x = (screen_w - w) // 2
-                    y = screen_h - h - 72
+                    m_left, m_top = 0, 0
+                    m_right = root.winfo_screenwidth()
+                    m_bottom = root.winfo_screenheight()
+
+                if caret_pos is not None:
+                    x = max(m_left + 16, min(m_right - w - 16, caret_pos[0]))
+                    y = max(m_top + 16, min(m_bottom - h - 48, caret_pos[1] + 12))
+                else:
+                    x = m_left + (m_right - m_left - w) // 2
+                    y = m_bottom - h - 72
 
                 root.geometry(f"{w}x{h}+{x}+{y}")
                 if IS_WINDOWS and parent_hwnd:
@@ -238,6 +293,11 @@ class StatusOverlay:
                         elif cmd.kind == "show_toast":
                             _cancel_pending()
                             _display_now(cmd.text, cmd.accent_color, auto_hide_ms=cmd.duration_ms)
+                        elif cmd.kind == "run_callback" and cmd.callback is not None:
+                            try:
+                                cmd.callback(root)
+                            except Exception as cb_exc:
+                                logger.warning("UI thread callback failed: %s", cb_exc)
                 except queue.Empty:
                     pass
                 root.after(25, _poll_queue)

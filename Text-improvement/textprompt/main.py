@@ -28,8 +28,8 @@ from promptcore.vocab import Vocabulary
 from textprompt.config import (
     AppSettings,
     ConfigWatcher,
-    get_project_root,
     get_textprompt_appdata_dir,
+    get_user_config_dir,
     load_app_settings,
     save_config_field,
 )
@@ -37,9 +37,10 @@ from textprompt.hotkeys import HotkeyEvent, HotkeyManager
 from textprompt.injector import UndoManager, perform_undo, replace_selection
 from textprompt.overlay import StatusOverlay
 from textprompt.sounds import SoundPlayer
-from textprompt.text_capture import capture_selection
+from textprompt.text_capture import capture_selection, restore_clipboard
 from textprompt.tray_app import TrayApp
 from textprompt.typo import TypoEngine
+from textprompt.wizard import run_first_run_wizard_if_needed
 
 logger = logging.getLogger("textprompt")
 
@@ -130,7 +131,7 @@ class TextPromptOrchestrator:
     """
 
     def __init__(self, project_dir: Path | None = None) -> None:
-        self.project_dir = project_dir or get_project_root()
+        self.project_dir = project_dir or get_user_config_dir()
         self.config_path = self.project_dir / "config.yaml"
         self.vocab_path = self.project_dir / "vocabulary.txt"
         self.shorthand_path = self.project_dir / "shorthand.txt"
@@ -139,6 +140,7 @@ class TextPromptOrchestrator:
         self.settings: AppSettings = load_app_settings(self.config_path)
         self.active_mode: ModeName = self.settings.modes.default
         self._last_telemetry: dict[str, str] = {}
+        self._reload_lock = threading.Lock()
 
         self.overlay = StatusOverlay(enabled=self.settings.ui.overlay)
         self.sounds = SoundPlayer(
@@ -151,6 +153,7 @@ class TextPromptOrchestrator:
         shorthand_keys = set(load_shorthand_file(self.shorthand_path).keys())
         pickle_cache = get_textprompt_appdata_dir() / "symspell.pkl"
         self.typo_engine = TypoEngine(
+            extra_dictionaries=self.settings.typo.extra_dictionaries,
             vocab=vocab,
             shorthand_keys=shorthand_keys,
             enabled=self.settings.typo.enabled,
@@ -196,11 +199,18 @@ class TextPromptOrchestrator:
             config_path=self.config_path,
             vocab_path=self.vocab_path,
             log_path=self.log_path,
+            ui_runner=self.overlay.run_on_ui_thread,
+            on_vocab_added=self._on_vocabulary_word_added,
         )
         self.watcher = ConfigWatcher(
             project_dir=self.project_dir,
             on_file_changed=self._on_watched_file_changed,
         )
+
+    def _on_vocabulary_word_added(self, word: str) -> None:
+        self.watcher.suppress_file("vocabulary.txt")
+        self.reload_all()
+        self._notify_user(f"Added '{word}' to vocabulary", color="#10b981")
 
     def _notify_user(self, message: str, color: str = "#f59e0b") -> None:
         logger.info("Notice: %s", message)
@@ -211,6 +221,7 @@ class TextPromptOrchestrator:
             return
         self.active_mode = mode  # type: ignore[assignment]
         self.settings.modes.default = self.active_mode
+        self.watcher.suppress_file("config.yaml")
         save_config_field(self.config_path, "modes", "default", self.active_mode)
         self.sounds.play_mode_switch(self.active_mode)
         self.overlay.show_toast(MODE_LABELS[self.active_mode], duration_ms=1100, color="#3b82f6")
@@ -225,6 +236,7 @@ class TextPromptOrchestrator:
     def _toggle_allow_cloud(self) -> None:
         new_val = not self.settings.privacy.allow_cloud_text
         self.settings.privacy.allow_cloud_text = new_val
+        self.watcher.suppress_file("config.yaml")
         save_config_field(self.config_path, "privacy", "allow_cloud_text", new_val)
         self.tray.set_state("idle" if new_val else "offline")
         self._notify_user(
@@ -235,6 +247,7 @@ class TextPromptOrchestrator:
     def _toggle_exclude_training(self) -> None:
         new_val = not self.settings.privacy.exclude_training_providers
         self.settings.privacy.exclude_training_providers = new_val
+        self.watcher.suppress_file("config.yaml")
         save_config_field(self.config_path, "privacy", "exclude_training_providers", new_val)
         self._notify_user(
             "Excluded training providers" if new_val else "All enabled providers allowed",
@@ -248,34 +261,39 @@ class TextPromptOrchestrator:
 
     def reload_all(self) -> None:
         """Hot-reload `config.yaml`, `vocabulary.txt`, `shorthand.txt`, and `providers.yaml`."""
-        new_settings = load_app_settings(
-            self.config_path,
-            on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
-        )
-        old_hotkeys = self.settings.hotkeys
-        self.settings = new_settings
-        self.engine.settings = new_settings
-        self.engine.router.settings = new_settings
+        with self._reload_lock:
+            new_settings = load_app_settings(
+                self.config_path,
+                on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
+            )
+            old_hotkeys = self.settings.hotkeys
+            self.settings = new_settings
+            self.engine.settings = new_settings
+            self.engine.router.settings = new_settings
+            self.engine.router.reset_state()
 
-        vocab = Vocabulary.from_file(self.vocab_path)
-        shorthand_map = load_shorthand_file(self.shorthand_path)
-        self.engine.pipeline.vocab = vocab
-        self.engine.pipeline.shorthand_map = shorthand_map
-        self.typo_engine.enabled = new_settings.typo.enabled
-        self.typo_engine.refresh_vocabulary(vocab)
-        self.engine.typo_hook = (
-            self.typo_engine.process_masked_text if new_settings.typo.enabled else None
-        )
+            vocab = Vocabulary.from_file(self.vocab_path)
+            shorthand_map = load_shorthand_file(self.shorthand_path)
+            self.engine.pipeline.vocab = vocab
+            self.engine.pipeline.shorthand_map = shorthand_map
+            self.typo_engine.set_enabled(
+                new_settings.typo.enabled,
+                extra_dictionaries=new_settings.typo.extra_dictionaries,
+            )
+            self.typo_engine.refresh_vocabulary(vocab, shorthand_keys=set(shorthand_map.keys()))
+            self.engine.typo_hook = (
+                self.typo_engine.process_masked_text if new_settings.typo.enabled else None
+            )
 
-        self.overlay.enabled = new_settings.ui.overlay
-        self.sounds.enabled = new_settings.ui.sounds
-        self.sounds.done_sound = new_settings.ui.done_sound
+            self.overlay.enabled = new_settings.ui.overlay
+            self.sounds.enabled = new_settings.ui.sounds
+            self.sounds.done_sound = new_settings.ui.done_sound
 
-        if new_settings.hotkeys != old_hotkeys:
-            self.hotkeys.reload(new_settings.hotkeys)
+            if new_settings.hotkeys != old_hotkeys:
+                self.hotkeys.reload(new_settings.hotkeys)
 
-        self.engine.cache.clear()
-        logger.info("Hot-reload complete.")
+            self.engine.cache.clear()
+            logger.info("Hot-reload complete.")
 
     def _on_hotkey_pressed(self, event: HotkeyEvent) -> None:
         # Handle instant UI actions without queueing behind a capture worker
@@ -314,6 +332,17 @@ class TextPromptOrchestrator:
 
         if cap.empty:
             self._notify_user("No text selected", color="#f59e0b")
+            return None
+
+        if cap.truncated:
+            restore_clipboard(cap.backup)
+            self.tray.set_state("error", flash_back_ms=1200)
+            self.sounds.play_error()
+            orig_len = cap.original_length or len(cap.text)
+            self._notify_user(
+                f"Selection too long ({orig_len:,} > {self.settings.capture.max_chars:,} chars); aborted to prevent data loss",
+                color="#ef4444",
+            )
             return None
 
         if self.settings.debug_log_text:
@@ -404,6 +433,7 @@ class TextPromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting TextPrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
+        run_first_run_wizard_if_needed(force=False)
         self.overlay.start()
         self.tray.start()
         self.watcher.start()

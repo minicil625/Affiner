@@ -1,0 +1,9 @@
+{"clip_id": "dictation_01", "category": "plain_dictation", "duration_s": 4.2, "reference": "Please summarize the key architectural changes in the pull request.", "tech_terms": []}
+{"clip_id": "dictation_02", "category": "plain_dictation", "duration_s": 5.1, "reference": "Let's schedule a design review tomorrow morning to discuss the caching layer.", "tech_terms": []}
+{"clip_id": "coding_01", "category": "coding_spoken_syntax", "duration_s": 6.4, "reference": "Open app.py and refactor the FastAPI authentication dependency.", "tech_terms": ["app.py", "FastAPI"]}
+{"clip_id": "coding_02", "category": "coding_spoken_syntax", "duration_s": 5.8, "reference": "Run git checkout -b feature/login and push the branch to GitHub.", "tech_terms": ["GitHub"]}
+{"clip_id": "coding_03", "category": "coding_spoken_syntax", "duration_s": 7.0, "reference": "Check the pods in Kubernetes using kubectl and inspect the Redis logs.", "tech_terms": ["Kubernetes", "kubectl", "Redis"]}
+{"clip_id": "correction_01", "category": "self_correction", "duration_s": 5.5, "reference": "Create the database migration for PostgreSQL.", "tech_terms": ["PostgreSQL"]}
+{"clip_id": "question_01", "category": "question", "duration_s": 4.8, "reference": "Why does SQLAlchemy raise a connection timeout error under high load?", "tech_terms": ["SQLAlchemy"]}
+{"clip_id": "silence_01", "category": "silence", "duration_s": 3.0, "reference": "", "tech_terms": []}
+{"clip_id": "silence_02", "category": "silence", "duration_s": 5.0, "reference": "", "tech_terms": []}

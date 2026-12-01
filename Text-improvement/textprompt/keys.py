@@ -35,7 +35,19 @@ VK_INSERT: Final[int] = 0x2D
 VK_DELETE: Final[int] = 0x2E
 
 INPUT_KEYBOARD: Final[int] = 1
+KEYEVENTF_EXTENDEDKEY: Final[int] = 0x0001
 KEYEVENTF_KEYUP: Final[int] = 0x0002
+
+EXTENDED_VKS: Final[frozenset[int]] = frozenset(
+    {
+        VK_RCONTROL,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
+        VK_INSERT,
+        VK_DELETE,
+    }
+)
 
 MODIFIER_VKS: Final[tuple[int, ...]] = (
     VK_CONTROL,
@@ -151,6 +163,8 @@ def parse_shortcut_vks(shortcut: str) -> tuple[list[int], int]:
 
 def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
     flags = KEYEVENTF_KEYUP if key_up else 0
+    if vk in EXTENDED_VKS:
+        flags |= KEYEVENTF_EXTENDEDKEY
     inp = INPUT()
     inp.type = INPUT_KEYBOARD
     inp.union.ki = KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0)

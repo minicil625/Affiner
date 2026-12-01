@@ -1,0 +1,157 @@
+# ============================================================================
+# VoicePrompt AI — Configuration (Cloud Free-Tier Edition)
+# Shared sections (providers, routing, privacy, modes, schemas, debug_log_text)
+# follow the promptcore §4.14 specification and share %APPDATA%\PromptCore\usage.json.
+# API keys are never stored here; they live in Windows Credential Manager
+# under service "PromptCore" (shared with TextPrompt AI).
+# ============================================================================
+
+providers:
+  groq:
+    enabled: true
+    models:
+      fast: "llama-3.1-8b-instant"
+      quality: "llama-3.3-70b-versatile"
+    limits:
+      rpm: 30
+      rpd: 14400
+      tpm: 6000
+      tpd: 500000
+  cerebras:
+    enabled: true
+    models:
+      fast: "llama3.1-8b"
+      quality: "llama-3.3-70b"
+    limits:
+      rpm: 30
+      rpd: 14400
+      tpm: 60000
+      tpd: 1000000
+  gemini:
+    enabled: true
+    models:
+      fast: "gemini-2.5-flash-lite"
+      quality: "gemini-2.5-flash-lite"
+    limits:
+      rpm: 15
+      rpd: 1000
+      tpm: 250000
+      tpd: 1000000
+  openrouter:
+    enabled: true
+    models:
+      fast: "meta-llama/llama-3.2-3b-instruct:free"
+      quality: "meta-llama/llama-3.3-70b-instruct:free"
+    limits:
+      rpm: 20
+      rpd: 50
+      tpm: 40000
+      tpd: 200000
+  github_models:
+    enabled: false
+    models:
+      fast: "gpt-4o-mini"
+      quality: "gpt-4o"
+  mistral:
+    enabled: false
+    models:
+      fast: "mistral-small-latest"
+      quality: "mistral-small-latest"
+
+routing:
+  clean_only:
+    chain: [groq.fast, cerebras.fast, gemini.fast, openrouter.fast]
+    stream: true
+    hedge:
+      enabled: true
+      after_ms: 600
+      trigger: first_token
+    timeout_ms: 1500
+  clean_plus_improved:
+    chain: [groq.quality, gemini.quality, cerebras.quality, openrouter.quality]
+    stream: false
+    hedge:
+      enabled: false
+      after_ms: 1600
+      trigger: full_response
+    timeout_ms: 5000
+  structured_json:
+    chain: [gemini.quality, groq.quality, cerebras.quality, openrouter.quality]
+    stream: false
+    hedge:
+      enabled: false
+      after_ms: 1600
+      trigger: full_response
+    timeout_ms: 4000
+  latency_ranking: true
+  quota_safety_margin: 0.10
+
+privacy:
+  allow_cloud_text: true             # false = deterministic rules only, Modes 2/3 disabled
+  exclude_training_providers: false  # true = skip presets that may train on free-tier data
+  excluded_apps:                     # nothing (neither audio nor text) leaves the PC when these windows are active
+    - "KeePassXC.exe"
+    - "1Password.exe"
+    - "Bitwarden.exe"
+
+modes:
+  default: clean_only
+  fast_path: true
+  fast_path_strictness: balanced     # balanced | aggressive | off
+  sentence_punctuation: auto         # auto | always | never
+  wrap_json_fence: false
+
+schemas:
+  structured_json: default
+
+debug_log_text: false
+
+# ============================================================================
+# VoicePrompt App-Specific Sections (Task 5.1)
+# ============================================================================
+
+hotkeys:
+  push_to_talk: "ctrl+win"              # hold; alternatives: "right_ctrl", "mouse_x1"
+  toggle: "ctrl+alt+shift+space"
+  mode_1: "ctrl+alt+shift+1"            # distinct from TextPrompt's ctrl+alt+1/2/3 so both apps coexist
+  mode_2: "ctrl+alt+shift+2"
+  mode_3: "ctrl+alt+shift+3"
+  cycle_mode: "ctrl+alt+shift+m"
+  rerun_last: "ctrl+alt+shift+r"
+  one_shot_json_modifier: "shift"
+
+recording:
+  pre_roll_ms: 300
+  post_roll_ms: 200
+  max_seconds: 120
+  device: "default"
+
+stt:
+  profile: stt_cloud                    # stt_cloud | stt_cloud_only | stt_local_light | stt_local_accurate
+  chain: [groq, gemini, local_light]
+  allow_cloud_audio: true               # false = audio never leaves the PC (local STT only)
+  groq_model: "whisper-large-v3-turbo"
+  gemini_model: "gemini-2.5-flash-lite"
+  local_model: "base.en"                # base.en | small.en (no larger models)
+  local_device: "cpu"                   # cpu | cuda
+  local_preload: false                  # false = lazy-load on first fallback (0 MB until needed)
+  incremental: true
+  single_call: false                    # Gemini audio -> final output in one request (Task 3.3)
+  low_confidence_logprob: -0.7
+
+paste:
+  restore_clipboard: true
+  restore_delay_ms: 400
+  rules:
+    "WindowsTerminal.exe": "ctrl+shift+v"
+    "cmd.exe": "ctrl+shift+v"
+    "powershell.exe": "ctrl+shift+v"
+    "pwsh.exe": "ctrl+shift+v"
+    "alacritty.exe": "ctrl+shift+v"
+    "wezterm-gui.exe": "ctrl+shift+v"
+
+ui:
+  overlay: true
+  sounds: true
+  done_sound: false
+  busy_behavior: ignore                 # ignore | queue

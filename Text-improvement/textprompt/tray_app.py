@@ -25,6 +25,11 @@ from typing import Any, Literal
 from PIL import Image, ImageDraw
 
 from promptcore.secrets import KNOWN_PROVIDERS, get as get_secret, set_key
+from textprompt.wizard import (
+    is_start_with_windows_enabled,
+    run_first_run_wizard_if_needed,
+    set_start_with_windows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,22 +83,33 @@ def open_file_in_os(path: Path) -> None:
         logger.warning("Could not open %s: %s", path, exc)
 
 
-def prompt_add_vocabulary_word(vocab_file: Path, on_added: Callable[[str], None] | None = None) -> None:
-    """Show a non-blocking Tkinter dialog to append a new term/alias to `vocabulary.txt` (Task 4.5)."""
-    def _dialog_thread() -> None:
+def prompt_add_vocabulary_word(
+    vocab_file: Path,
+    on_added: Callable[[str], None] | None = None,
+    ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
+) -> None:
+    """
+    Show a Tkinter dialog to append a new term/alias to `vocabulary.txt` (Task 4.5).
+    Dispatches onto the shared Tkinter UI thread via `ui_runner` when available so a second
+    `tk.Tk()` interpreter is never created concurrently with `StatusOverlay`.
+    """
+    def _show_on_root(parent_root: Any = None) -> None:
         try:
             import tkinter as tk
             from tkinter import simpledialog
 
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
+            owns_root = parent_root is None
+            dlg_parent = tk.Tk() if owns_root else parent_root
+            if owns_root:
+                dlg_parent.withdraw()
+                dlg_parent.attributes("-topmost", True)
             entry = simpledialog.askstring(
                 "Add Word to Vocabulary — TextPrompt AI",
                 "Enter canonical term (e.g. 'FastAPI') or alias mapping (e.g. 'postgres => PostgreSQL'):",
-                parent=root,
+                parent=dlg_parent,
             )
-            root.destroy()
+            if owns_root:
+                dlg_parent.destroy()
             if entry and entry.strip():
                 cleaned = entry.strip()
                 with vocab_file.open("a", encoding="utf-8") as f:
@@ -103,31 +119,40 @@ def prompt_add_vocabulary_word(vocab_file: Path, on_added: Callable[[str], None]
         except Exception as exc:
             logger.warning("Add vocabulary dialog failed: %s", exc)
 
-    threading.Thread(target=_dialog_thread, daemon=True, name="vocab-dialog").start()
+    if ui_runner and ui_runner(_show_on_root):
+        return
+    threading.Thread(target=_show_on_root, daemon=True, name="vocab-dialog").start()
 
 
-def prompt_manage_api_keys(on_saved: Callable[[str], None] | None = None) -> None:
-    """Show a small dialog allowing the user to set/update a provider's API key in `PromptCore` keyring."""
-    def _dialog_thread() -> None:
+def prompt_manage_api_keys(
+    on_saved: Callable[[str], None] | None = None,
+    ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
+) -> None:
+    """
+    Show a dialog allowing the user to set/update a provider's API key in `PromptCore` keyring.
+    Uses `tk.Toplevel(parent_root)` on the shared UI thread when `ui_runner` is active.
+    """
+    def _show_on_root(parent_root: Any = None) -> None:
         try:
             import tkinter as tk
             from tkinter import messagebox, ttk
 
-            root = tk.Tk()
-            root.title("Manage Free-Tier API Keys (PromptCore)")
-            root.geometry("420x210")
-            root.resizable(False, False)
-            root.attributes("-topmost", True)
+            owns_root = parent_root is None
+            win = tk.Tk() if owns_root else tk.Toplevel(parent_root)
+            win.title("Manage Free-Tier API Keys (PromptCore)")
+            win.geometry("420x210")
+            win.resizable(False, False)
+            win.attributes("-topmost", True)
 
             pad = {"padx": 14, "pady": 6}
-            tk.Label(root, text="Provider (shared with VoicePrompt AI):").pack(anchor="w", **pad)
+            tk.Label(win, text="Provider (shared with VoicePrompt AI):").pack(anchor="w", **pad)
             provider_var = tk.StringVar(value="groq")
-            combo = ttk.Combobox(root, textvariable=provider_var, values=list(KNOWN_PROVIDERS), state="readonly")
+            combo = ttk.Combobox(win, textvariable=provider_var, values=list(KNOWN_PROVIDERS), state="readonly")
             combo.pack(fill="x", **pad)
 
-            tk.Label(root, text="API Key (stored in Windows Credential Manager):").pack(anchor="w", **pad)
+            tk.Label(win, text="API Key (stored in Windows Credential Manager):").pack(anchor="w", **pad)
             key_var = tk.StringVar(value=get_secret("groq") or "")
-            key_entry = ttk.Entry(root, textvariable=key_var, show="*")
+            key_entry = ttk.Entry(win, textvariable=key_var, show="*")
             key_entry.pack(fill="x", **pad)
 
             def _on_provider_select(_: Any = None) -> None:
@@ -142,18 +167,21 @@ def prompt_manage_api_keys(on_saved: Callable[[str], None] | None = None) -> Non
                 if val and set_key(p, val):
                     if on_saved:
                         on_saved(p)
-                    messagebox.showinfo("Saved", f"API key for '{p}' saved to PromptCore keyring.", parent=root)
-                    root.destroy()
+                    messagebox.showinfo("Saved", f"API key for '{p}' saved to PromptCore keyring.", parent=win)
+                    win.destroy()
 
-            btn_frame = tk.Frame(root)
+            btn_frame = tk.Frame(win)
             btn_frame.pack(fill="x", padx=14, pady=12)
             ttk.Button(btn_frame, text="Save Key", command=_save).pack(side="right", padx=(6, 0))
-            ttk.Button(btn_frame, text="Cancel", command=root.destroy).pack(side="right")
-            root.mainloop()
+            ttk.Button(btn_frame, text="Cancel", command=win.destroy).pack(side="right")
+            if owns_root:
+                win.mainloop()
         except Exception as exc:
             logger.warning("API key dialog failed: %s", exc)
 
-    threading.Thread(target=_dialog_thread, daemon=True, name="apikey-dialog").start()
+    if ui_runner and ui_runner(_show_on_root):
+        return
+    threading.Thread(target=_show_on_root, daemon=True, name="apikey-dialog").start()
 
 
 class TrayApp:
@@ -179,6 +207,8 @@ class TrayApp:
         config_path: Path,
         vocab_path: Path,
         log_path: Path,
+        ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
+        on_vocab_added: Callable[[str], None] | None = None,
     ) -> None:
         self.get_active_mode = get_active_mode
         self.set_active_mode = set_active_mode
@@ -195,6 +225,8 @@ class TrayApp:
         self.config_path = config_path
         self.vocab_path = vocab_path
         self.log_path = log_path
+        self.ui_runner = ui_runner
+        self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
 
         self._icon: Any = None
         self._state: TrayState = "idle"
@@ -274,14 +306,40 @@ class TrayApp:
             MenuItem("Undo Last Replace (Ctrl+Alt+Z)", lambda _i, _m: self.on_undo()),
             MenuItem(
                 "Add Word to Vocabulary…",
-                lambda _i, _m: prompt_add_vocabulary_word(self.vocab_path, lambda _: self.on_reload()),
+                lambda _i, _m: prompt_add_vocabulary_word(
+                    self.vocab_path,
+                    self.on_vocab_added,
+                    ui_runner=self.ui_runner,
+                ),
             ),
-            MenuItem("Manage API Keys…", lambda _i, _m: prompt_manage_api_keys(lambda _: self.on_reload())),
+            MenuItem(
+                "Manage API Keys…",
+                lambda _i, _m: prompt_manage_api_keys(
+                    lambda _: self.on_reload(),
+                    ui_runner=self.ui_runner,
+                ),
+            ),
+            MenuItem(
+                "Run Setup Wizard…",
+                lambda _i, _m: (
+                    self.ui_runner(lambda root: run_first_run_wizard_if_needed(force=True, parent_root=root))
+                    if self.ui_runner
+                    else threading.Thread(
+                        target=lambda: run_first_run_wizard_if_needed(force=True),
+                        daemon=True,
+                    ).start()
+                ),
+            ),
             Menu.SEPARATOR,
             MenuItem(
                 "Pause Shortcuts",
                 lambda _i, _m: self.toggle_pause(),
                 checked=lambda _: self.is_paused(),
+            ),
+            MenuItem(
+                "Start with Windows",
+                lambda _i, _m: set_start_with_windows(not is_start_with_windows_enabled()),
+                checked=lambda _: is_start_with_windows_enabled(),
             ),
             MenuItem("Open config.yaml", lambda _i, _m: open_file_in_os(self.config_path)),
             MenuItem("Reload Configuration", lambda _i, _m: self.on_reload()),

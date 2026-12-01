@@ -79,6 +79,27 @@ def is_answering_prefix(text: str) -> bool:
     return bool(_ANSWERING_PREFIX_RE.match(text))
 
 
+def _unmask_json_value(obj: Any, spans: list[str]) -> Any:
+    """
+    Recursively unmask all string keys and values inside a parsed JSON structure
+    without re-serializing to a raw JSON string (prevents quote/backslash/newline corruption).
+    Raises ValueError if an out-of-range placeholder `⟦n⟧` was hallucinated.
+    """
+    if isinstance(obj, str):
+        for m in PLACEHOLDER_RE.findall(obj):
+            if int(m) >= len(spans):
+                raise ValueError(f"Unknown placeholder index ⟦{m}⟧ in JSON output")
+        return unmask(obj, spans)
+    if isinstance(obj, list):
+        return [_unmask_json_value(item, spans) for item in obj]
+    if isinstance(obj, dict):
+        return {
+            _unmask_json_value(str(k), spans): _unmask_json_value(v, spans)
+            for k, v in obj.items()
+        }
+    return obj
+
+
 def _content_tokens(text: str) -> set[str]:
     return {w.lower() for w in re.findall(r"[A-Za-z0-9⟦⟧]{2,}", text)}
 
@@ -301,9 +322,12 @@ class PromptEngine:
 
         # Long-input chunking (> 150 words, §4.13)
         if pipe_res.signals.word_count > CHUNK_TRIGGER_WORDS:
+            import threading
+
             chunks = split_into_chunks(pipe_res.masked_text)
             last_provider = "-"
             last_model = "-"
+            chunk_meta_lock = threading.Lock()
 
             def _run_chunk(chunk_masked: str) -> str:
                 nonlocal last_provider, last_model
@@ -325,20 +349,21 @@ class PromptEngine:
                             == sorted(chunk_spans_indices)
                         ),
                     )
-                    last_provider = llm_res.provider
-                    last_model = llm_res.model
+                    with chunk_meta_lock:
+                        last_provider = llm_res.provider
+                        last_model = llm_res.model
                     return llm_res.text
                 except LLMError:
                     return chunk_masked
 
             combined_masked = process_chunks_parallel(chunks, _run_chunk)
-            if verify(combined_masked, pipe_res.spans):
+            llm_s = time.perf_counter() - t_llm0
+            if verify(combined_masked, pipe_res.spans) and last_provider != "-":
                 final_text = unmask(combined_masked, pipe_res.spans)
-                llm_s = time.perf_counter() - t_llm0
                 return ProcessResult(
                     output=final_text,
                     mode="clean_only",
-                    path="llm" if last_provider != "-" else "fallback",
+                    path="llm",
                     provider=last_provider,
                     model=last_model,
                     timings={
@@ -347,6 +372,19 @@ class PromptEngine:
                         "total_s": round(time.perf_counter() - t_start, 4),
                     },
                 )
+            return ProcessResult(
+                output=pipe_res.text,
+                mode="clean_only",
+                path="fallback",
+                provider="local",
+                model="rules",
+                timings={
+                    "rules_s": round(rules_s, 4),
+                    "llm_s": round(llm_s, 4),
+                    "total_s": round(time.perf_counter() - t_start, 4),
+                },
+                notice="Rules only (offline / quota)",
+            )
 
         # Standard single-call Mode 1
         user_msg = build_user_message(pipe_res.masked_text, self.input_type, pipe_res.vocab_hints)
@@ -494,22 +532,40 @@ class PromptEngine:
     ) -> ProcessResult:
         t_llm0 = time.perf_counter()
         system_prompt = build_system_prompt("structured_json", self.input_type)
-        schema = load_custom_schema(self.settings.schemas.structured_json)
+        schema_setting = self.settings.schemas.structured_json
+        schema = load_custom_schema(schema_setting)
+        is_custom_schema = (
+            bool(schema_setting)
+            and schema_setting != "default"
+            and Path(schema_setting).exists()
+        )
         user_msg = build_user_message(pipe_res.masked_text, self.input_type, pipe_res.vocab_hints)
 
-        def _parse_and_validate_mode3(raw_json_str: str) -> StructuredPrompt:
+        def _parse_and_validate_mode3(raw_json_str: str) -> StructuredPrompt | dict[str, Any]:
             data = extract_json_object(raw_json_str)
-            # Recursively unmask all string values inside the JSON dict before validation
-            unmasked_json_str = unmask(json.dumps(data, ensure_ascii=False), pipe_res.spans)
-            unmasked_data = json.loads(unmasked_json_str)
+            unmasked_data = _unmask_json_value(data, pipe_res.spans)
+            if not isinstance(unmasked_data, dict) or not unmasked_data:
+                raise ValueError("Mode 3 output must be a non-empty JSON object")
+
+            if is_custom_schema:
+                required_keys = schema.get("required", [])
+                if isinstance(required_keys, list):
+                    for req_key in required_keys:
+                        if req_key not in unmasked_data:
+                            raise ValueError(f"Missing required schema field '{req_key}'")
+                        val = unmasked_data[req_key]
+                        if isinstance(val, str) and not val.strip():
+                            raise ValueError(f"Required field '{req_key}' must not be empty")
+                return unmasked_data
+
             model_obj = StructuredPrompt.model_validate(unmasked_data)
             if not model_obj.goal or not model_obj.goal.strip():
                 raise ValueError("StructuredPrompt 'goal' field must not be empty")
             return model_obj
 
-        import json
-
         last_validation_err: str | None = None
+        failed_providers: set[str] = set()
+
         for attempt in range(2):
             cur_user_msg = (
                 user_msg
@@ -528,7 +584,13 @@ class PromptEngine:
                     cur_user_msg,
                     json_schema=schema,
                     max_tokens=384,
+                    exclude_providers=failed_providers if failed_providers else None,
                 )
+            except LLMError:
+                # All providers in the router chain failed or timed out; do not re-run the whole chain
+                break
+
+            try:
                 validated = _parse_and_validate_mode3(llm_res.text)
                 rendered = render_mode3_output(
                     validated,
@@ -547,8 +609,10 @@ class PromptEngine:
                         "total_s": round(time.perf_counter() - t_start, 4),
                     },
                 )
-            except (LLMError, ValidationError, ValueError) as exc:
+            except (ValidationError, ValueError) as exc:
+                # §4.10: One repair retry on the next provider with the validation error appended
                 last_validation_err = str(exc)
+                failed_providers.add(llm_res.provider)
                 continue
 
         # Final fallback (§4.4, §4.10): `{"goal": <clean text>}`

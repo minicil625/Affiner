@@ -102,6 +102,98 @@ _TRAILING_THANKS_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
+# Words before which "lets" is a 3rd-person singular verb ("this lets you") rather than imperative "let's"
+_LETS_SUBJECT_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "it",
+        "this",
+        "that",
+        "which",
+        "what",
+        "who",
+        "he",
+        "she",
+        "one",
+        "only",
+        "also",
+        "never",
+        "always",
+        "still",
+        "just",
+    }
+)
+
+# Words before which "lets" is imperative ("let's") even mid-sentence
+_LETS_CLAUSE_OPENERS: Final[frozenset[str]] = frozenset(
+    {"and", "but", "so", "then", "or", "ok", "okay", "hey", "now", "first", "next", "please", "pls", "plz"}
+)
+
+# Pronouns / question words adjacent to which lowercase "r" means "are" ("we r", "u r", "r u")
+_R_PRONOUN_CONTEXT: Final[frozenset[str]] = frozenset(
+    {"u", "you", "we", "they", "there", "these", "those", "who", "what", "where", "why", "how"}
+)
+
+# Prepositions before which "R" / "r" is likely the R language or a variable ("in R", "using R")
+_R_PREPOSITIONS: Final[frozenset[str]] = frozenset(
+    {"in", "using", "with", "for", "from", "to", "into", "of", "on", "like", "language", "version", "type", "variable"}
+)
+
+
+def _prev_next_words(text: str, start: int, end: int) -> tuple[str, str, str]:
+    """Return `(prev_punct_or_boundary, prev_word_lower, next_word_lower)` around `[start:end]`."""
+    before = text[:start]
+    after = text[end:]
+    stripped_before = before.rstrip()
+    boundary_char = stripped_before[-1] if stripped_before else "^"
+    m_prev = re.search(r"([A-Za-z0-9']+)\s*$", before)
+    prev_w = m_prev.group(1).lower() if m_prev else ""
+    m_next = re.match(r"\s*([A-Za-z0-9']+)", after)
+    next_w = m_next.group(1).lower() if m_next else ""
+    return boundary_char, prev_w, next_w
+
+
+def _is_safe_contextual_shorthand(text: str, match: re.Match[str], low: str) -> bool:
+    """
+    Guard ambiguous shorthand tokens (`lets`, `r`, `u`, `id`) against false-positive expansions
+    in technical prose while keeping chat-shorthand expansions intact.
+    """
+    word = match.group(1)
+    start, end = match.span(1)
+    boundary_char, prev_w, next_w = _prev_next_words(text, start, end)
+
+    if low == "id":
+        # Never expand `id` -> `I'd` in technical prompts (always collides with identifier "ID")
+        return False
+
+    if low == "lets":
+        # Imperative "lets" ("let's") occurs at sentence/clause boundaries or after conjunctions,
+        # never after a singular subject pronoun/noun ("this lets you", "it lets the user", "function lets us").
+        if prev_w in _LETS_SUBJECT_WORDS:
+            return False
+        if boundary_char in ("^", ".", "!", "?", ";", ":", ",", "-", "(", "[") or not prev_w:
+            return True
+        if prev_w in _LETS_CLAUSE_OPENERS:
+            return True
+        return False
+
+    if low == "r":
+        # Never expand uppercase `R` (the R programming language) unless the entire sentence is uppercase
+        if word == "R":
+            return False
+        if prev_w in _R_PREPOSITIONS:
+            return False
+        if prev_w in _R_PRONOUN_CONTEXT or next_w in _R_PRONOUN_CONTEXT:
+            return True
+        return False
+
+    if low == "u":
+        # Only expand lowercase `u` (never uppercase `U` which is often a generic type parameter or unit)
+        if word == "U":
+            return False
+        return True
+
+    return True
+
 
 def load_shorthand_file(path: Path | str | None = None) -> dict[str, str]:
     mapping = dict(DEFAULT_SHORTHAND)
@@ -168,7 +260,7 @@ def expand_shorthand(
     def _replace_word(match: re.Match[str]) -> str:
         word = match.group(1)
         low = word.lower()
-        if low in shorthand_map:
+        if low in shorthand_map and _is_safe_contextual_shorthand(out, match, low):
             return _apply_case(word, shorthand_map[low])
         return word
 

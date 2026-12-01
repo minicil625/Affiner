@@ -32,6 +32,7 @@ IS_WINDOWS: Final[bool] = sys.platform == "win32"
 
 if IS_WINDOWS:
     import win32clipboard
+    import win32gui
 
 
 @dataclass
@@ -148,7 +149,16 @@ def perform_undo(
     settings: AppSettings,
     on_notice: Callable[[str], None] | None = None,
 ) -> bool:
-    """Restore the previous text from `UndoManager` by pasting it into the active window."""
+    """
+    Revert the last replacement from `UndoManager`:
+      - Verifies that `record.hwnd` is still the active window (attempting to restore focus
+        to `record.hwnd` if invoked from the system tray menu).
+      - If the user switched to a different window, copies `record.original_text` to the
+        clipboard and notifies the user instead of injecting into the wrong window.
+      - When focused on `record.hwnd`, sends `Ctrl+Z` (native undo, which cleanly reverts
+        the prior paste without appending when the selection is collapsed) for standard GUI
+        editors, or the configured paste shortcut for terminal emulators.
+    """
     record = undo_mgr.pop_last()
     if record is None:
         if on_notice:
@@ -156,15 +166,48 @@ def perform_undo(
         return False
 
     cur_hwnd, proc_name, _ = get_foreground_window_info()
+    if record.hwnd and cur_hwnd != record.hwnd and IS_WINDOWS:
+        try:
+            win32gui.SetForegroundWindow(record.hwnd)
+            time.sleep(0.025)
+            cur_hwnd, proc_name, _ = get_foreground_window_info()
+        except Exception:
+            pass
+
+    if record.hwnd and cur_hwnd and cur_hwnd != record.hwnd:
+        write_clipboard_unicode_text(record.original_text)
+        logger.info(
+            "Foreground window (%s) differs from undo target (%s); copied original text to clipboard.",
+            cur_hwnd,
+            record.hwnd,
+        )
+        if on_notice:
+            on_notice("Window changed — original text copied to clipboard")
+        return False
+
     backup = backup_clipboard(mode=settings.capture.backup_formats)
-    ok, _ = replace_selection(
-        text=record.original_text,
-        backup=backup,
-        target_hwnd=cur_hwnd,
-        process_name=proc_name,
-        settings=settings,
-        on_notice=on_notice,
-    )
-    if ok and on_notice:
+    if not write_clipboard_unicode_text(record.original_text):
+        restore_clipboard(backup)
+        return False
+
+    target_proc = record.process_name or proc_name
+    release_modifiers(wait_for_release=settings.capture.wait_for_release)
+    paste_shortcut = settings.paste.get_paste_shortcut(target_proc)
+    if paste_shortcut != "ctrl+v":
+        # Terminal emulators (Ctrl+Shift+V) do not support Ctrl+Z text undo
+        send_shortcut(paste_shortcut)
+    else:
+        # Native Ctrl+Z cleanly reverts the synthetic Ctrl+V replacement in GUI editors
+        send_shortcut("ctrl+z")
+
+    backup.seq_after_paste = get_clipboard_sequence_number()
+    if settings.paste.restore_clipboard:
+        delay_s = settings.paste.restore_delay_ms / 1000.0
+        timer = threading.Timer(delay_s, restore_clipboard, args=(backup,))
+        timer.daemon = True
+        timer.name = "clipboard-restore"
+        timer.start()
+
+    if on_notice:
         on_notice("Undid last replacement")
-    return ok
+    return True

@@ -115,12 +115,12 @@ class RulePipeline:
                 vocab_hints=[],
             )
 
-        # Vocabulary terms whose lowercase forms shouldn't be masked as opaque identifiers
-        # before capitalization can apply their canonical casing (e.g. "nextjs", "fastapi")
-        vocab_aliases = set(self.vocab.canonical_map.keys())
+        # Vocabulary terms and shorthand keys whose lowercase forms shouldn't be masked as opaque
+        # identifiers or Unix paths before shorthand/capitalization can apply (e.g. "nextjs", "fastapi", "r/w")
+        skip_tokens = set(self.vocab.canonical_map.keys()) | set(self.shorthand_map.keys())
 
         # Step 1: Initial mask of pre-existing code blocks, inline code, URLs, paths, identifiers
-        mask_state = mask(raw_text, skip_identifiers=vocab_aliases)
+        mask_state = mask(raw_text, skip_identifiers=skip_tokens)
         working = mask_state.text
         spans = mask_state.spans
 
@@ -131,7 +131,7 @@ class RulePipeline:
         working = convert_spoken_syntax(working)
 
         # Incrementally mask any newly synthesized filenames, flags, paths, or backticked commands
-        mask_state = mask(working, existing_spans=spans, skip_identifiers=vocab_aliases)
+        mask_state = mask(working, existing_spans=spans, skip_identifiers=skip_tokens)
         working = mask_state.text
         spans = mask_state.spans
 

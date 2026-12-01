@@ -45,6 +45,7 @@ class ClipboardBackup:
 
     formats: dict[int, Any] = field(default_factory=dict)
     text_only: bool = False
+    seq_at_backup: int | None = None
     seq_after_paste: int | None = None
 
 
@@ -59,6 +60,7 @@ class CaptureResult:
     local_only: bool = False
     is_elevated: bool = False
     truncated: bool = False
+    original_length: int = 0
     empty: bool = False
     capture_ms: float = 0.0
 
@@ -150,7 +152,10 @@ def _open_clipboard_with_retry(retries: int = 10, delay_ms: int = 5) -> bool:
 
 def backup_clipboard(mode: str = "all") -> ClipboardBackup:
     """Back up current clipboard contents before sending Ctrl+C."""
-    backup = ClipboardBackup(text_only=(mode == "text_only"))
+    backup = ClipboardBackup(
+        text_only=(mode == "text_only"),
+        seq_at_backup=get_clipboard_sequence_number(),
+    )
     if not IS_WINDOWS:
         return backup
 
@@ -201,6 +206,13 @@ def restore_clipboard(backup: ClipboardBackup) -> bool:
         if current_seq != backup.seq_after_paste:
             logger.debug("Skipping clipboard restore because user copied new data.")
             return False
+    elif backup.seq_at_backup is not None:
+        # If no paste occurred and the clipboard sequence number never changed since backup
+        # (e.g. Ctrl+C timed out on an empty selection), leave the clipboard untouched so
+        # non-serializable GDI formats (like CF_BITMAP screenshots) are never wiped by EmptyClipboard().
+        current_seq = get_clipboard_sequence_number()
+        if current_seq == backup.seq_at_backup:
+            return True
 
     if not _open_clipboard_with_retry():
         return False
@@ -318,8 +330,9 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
 
     # Normalize CRLF -> LF internally for clean rule/LLM processing
     norm_text = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    original_length = len(norm_text)
     truncated = False
-    if len(norm_text) > settings.capture.max_chars:
+    if original_length > settings.capture.max_chars:
         norm_text = norm_text[: settings.capture.max_chars]
         truncated = True
 
@@ -331,6 +344,7 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
         process_name=proc_name,
         local_only=local_only,
         truncated=truncated,
+        original_length=original_length,
         empty=False,
         capture_ms=elapsed,
     )

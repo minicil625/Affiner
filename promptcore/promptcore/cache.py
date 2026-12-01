@@ -18,7 +18,7 @@ class PromptCache:
 
     def __init__(self, capacity: int = DEFAULT_CACHE_CAPACITY) -> None:
         self.capacity = max(1, capacity)
-        self._store: OrderedDict[tuple[str, str, str, str, str], str] = OrderedDict()
+        self._store: OrderedDict[tuple[str, str, str], tuple[str, str, str]] = OrderedDict()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -35,16 +35,18 @@ class PromptCache:
         model: str = "*",
     ) -> str | None:
         digest = self._hash_text(text)
-        key = (mode, input_type, provider, model, digest)
-        wildcard_key = (mode, input_type, "*", "*", digest)
+        key = (mode, input_type, digest)
         with self._lock:
-            if key in self._store:
-                self._store.move_to_end(key)
-                return self._store[key]
-            if wildcard_key in self._store:
-                self._store.move_to_end(wildcard_key)
-                return self._store[wildcard_key]
-        return None
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            out, cached_prov, cached_mod = entry
+            if provider not in ("*", cached_prov):
+                return None
+            if model not in ("*", cached_mod):
+                return None
+            self._store.move_to_end(key)
+            return out
 
     def put(
         self,
@@ -57,12 +59,10 @@ class PromptCache:
         model: str = "*",
     ) -> None:
         digest = self._hash_text(text)
-        key = (mode, input_type, provider, model, digest)
-        wildcard_key = (mode, input_type, "*", "*", digest)
+        key = (mode, input_type, digest)
         with self._lock:
-            for k in (key, wildcard_key):
-                self._store[k] = output
-                self._store.move_to_end(k)
+            self._store[key] = (output, provider, model)
+            self._store.move_to_end(key)
             while len(self._store) > self.capacity:
                 self._store.popitem(last=False)
 

@@ -70,6 +70,51 @@ def shortcut_to_pynput_format(shortcut: str) -> str:
     return "+".join(formatted)
 
 
+def check_altgr_conflicts(hotkeys_cfg: HotkeysConfig) -> list[str]:
+    """
+    Detect if any configured `Ctrl+Alt+<key>` shortcut collides with an `AltGr` character
+    binding on the active Windows keyboard layout (where `Right Alt` == `Ctrl+Alt`).
+    """
+    if not IS_WINDOWS:
+        return []
+    conflicts: list[str] = []
+    try:
+        user32 = ctypes.windll.user32
+        hkl = user32.GetKeyboardLayout(0)
+        # Scan printable ASCII/Latin characters to see which VKs have an AltGr (Ctrl+Alt, shift state 6) binding
+        altgr_vks: set[int] = set()
+        for ch_code in range(0x21, 0x100):
+            res = int(user32.VkKeyScanExW(ctypes.c_wchar(chr(ch_code)), hkl))
+            if res == -1:
+                continue
+            vk = res & 0xFF
+            shift_state = (res >> 8) & 0xFF
+            # Shift state bit 1 (2) = Ctrl, bit 2 (4) = Alt => 6 = Ctrl+Alt (AltGr)
+            if (shift_state & 6) == 6:
+                altgr_vks.add(vk)
+
+        if not altgr_vks:
+            return []
+
+        for shortcut_str in (
+            hotkeys_cfg.run_active,
+            hotkeys_cfg.mode_1,
+            hotkeys_cfg.mode_2,
+            hotkeys_cfg.mode_3,
+            hotkeys_cfg.cycle_mode,
+            hotkeys_cfg.undo_last,
+        ):
+            try:
+                win_mods, vk = shortcut_to_win32_modifiers_and_vk(shortcut_str)
+                if (win_mods & (MOD_CONTROL | MOD_ALT)) == (MOD_CONTROL | MOD_ALT) and vk in altgr_vks:
+                    conflicts.append(shortcut_str)
+            except Exception:
+                continue
+    except Exception:
+        return []
+    return conflicts
+
+
 class HotkeyManager:
     """
     Manages global shortcuts using Win32 `RegisterHotKey` on a dedicated message-loop thread,
@@ -191,6 +236,19 @@ class HotkeyManager:
                 except Exception:
                     pass
             self._start_pynput_fallback(failed_entries)
+
+        altgr_conflicts = check_altgr_conflicts(self.hotkeys_cfg)
+        if altgr_conflicts:
+            altgr_msg = (
+                f"Keyboard layout uses AltGr for {', '.join(altgr_conflicts)}; "
+                "consider changing hotkeys in config.yaml if typing special characters is affected."
+            )
+            logger.warning(altgr_msg)
+            if self.on_warning:
+                try:
+                    self.on_warning("AltGr layout detected — check hotkeys in config.yaml")
+                except Exception:
+                    pass
 
         msg = wintypes.MSG()
         try:

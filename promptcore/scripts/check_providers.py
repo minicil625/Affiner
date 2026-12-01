@@ -18,7 +18,7 @@ import yaml
 from promptcore.config import CoreSettings, get_appdata_dir
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
 from promptcore.llm.providers import PRESETS
-from promptcore.prompts.builder import build_system_prompt, build_user_message
+from promptcore.prompts.builder import build_system_prompt, build_user_message, extract_json_object
 from promptcore.prompts.schemas import StructuredPrompt
 from promptcore.secrets import get as get_secret
 
@@ -123,7 +123,13 @@ def check_and_benchmark(
                     totals.append(res.total_ms)
                     if res.total_ms > 0 and res.output_tokens > 0:
                         tps_list.append(res.output_tokens / (res.total_ms / 1000.0))
-                    last_headers = res.headers
+                    if mode == "structured_json":
+                        try:
+                            StructuredPrompt.model_validate(extract_json_object(res.text))
+                        except Exception:
+                            json_ok = False
+                    if res.headers:
+                        last_headers.update({k.lower(): v for k, v in res.headers.items()})
                 except Exception as exc:
                     print(f"    [!] {name}.{role} ({model_name}) failed on {label}: {exc}")
                     if mode == "structured_json":
@@ -152,13 +158,31 @@ def check_and_benchmark(
                     }
                 )
 
+        limits_dict = prov_cfg.limits.model_dump()
+        for hdr_key, lim_field in (
+            ("x-ratelimit-limit-requests", "rpd" if name == "groq" else "rpm"),
+            ("x-ratelimit-limit-requests-minute", "rpm"),
+            ("x-ratelimit-limit-requests-day", "rpd"),
+            ("x-ratelimit-limit-tokens", "tpm"),
+            ("x-ratelimit-limit-tokens-minute", "tpm"),
+            ("x-ratelimit-limit-tokens-day", "tpd"),
+        ):
+            raw_val = last_headers.get(hdr_key)
+            if raw_val:
+                try:
+                    parsed_val = int(float(raw_val.strip()))
+                    if parsed_val > 0:
+                        limits_dict[lim_field] = parsed_val
+                except ValueError:
+                    pass
+
         discovered_providers[name] = {
             "enabled": True,
             "models": {
                 "fast": prov_cfg.models.fast,
                 "quality": prov_cfg.models.quality,
             },
-            "limits": prov_cfg.limits.model_dump(),
+            "limits": limits_dict,
         }
 
     appdata_providers_path = get_appdata_dir() / "providers.yaml"
@@ -169,19 +193,41 @@ def check_and_benchmark(
         )
         print(f"\n[✓] Saved verified provider configuration to: {appdata_providers_path}")
 
+    # Build recommended routing order from measured latencies
+    fast_rows = sorted(
+        [r for r in report_rows if r["role"] == "fast"],
+        key=lambda r: (r["ttft_p50_ms"], r["total_p50_ms"]),
+    )
+    quality_rows = sorted(
+        [r for r in report_rows if r["role"] == "quality" and r["json_ok"]],
+        key=lambda r: r["total_p50_ms"],
+    )
+    rec_mode1 = [f"{r['provider']}.{r['role']}" for r in fast_rows] + [
+        f"{r['provider']}.{r['role']}" for r in quality_rows
+    ]
+    rec_mode23 = [f"{r['provider']}.{r['role']}" for r in quality_rows] + [
+        f"{r['provider']}.{r['role']}" for r in fast_rows
+    ]
+    if rec_mode1:
+        print("\nRecommended routing chains based on measured latency:")
+        print(f"  clean_only          : {rec_mode1}")
+        print(f"  clean_plus_improved : {rec_mode23}")
+        print(f"  structured_json     : {rec_mode23}")
+
     md_path = output_md_path or Path("benchmark_results.md")
     lines = [
         "# Cloud Free-Tier Provider Benchmark Results",
         "",
         f"Generated: `{time.strftime('%Y-%m-%d %H:%M:%S')}`",
         "",
-        "| Provider | Alias | Model | Mode | TTFT p50 (ms) | Total p50 (ms) | Total p95 (ms) | Tokens/s |",
-        "|---|---|---|---|---:|---:|---:|---:|",
+        "| Provider | Alias | Model | Mode | TTFT p50 (ms) | Total p50 (ms) | Total p95 (ms) | Tokens/s | JSON OK |",
+        "|---|---|---|---|---:|---:|---:|---:|:---:|",
     ]
     for r in report_rows:
+        json_badge = "✓" if r["json_ok"] else "✗"
         lines.append(
             f"| `{r['provider']}` | `{r['role']}` | `{r['model']}` | `{r['mode']}` | "
-            f"{r['ttft_p50_ms']} | {r['total_p50_ms']} | {r['total_p95_ms']} | {r['tok_per_s']} |"
+            f"{r['ttft_p50_ms']} | {r['total_p50_ms']} | {r['total_p95_ms']} | {r['tok_per_s']} | {json_badge} |"
         )
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"[✓] Wrote benchmark report to: {md_path.resolve()}")

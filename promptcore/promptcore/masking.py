@@ -168,7 +168,7 @@ def mask(
             if _contains_placeholder(token):
                 return token
             low = token.lower()
-            if _kind == "unix_path" and low in SLASH_EXCLUSIONS:
+            if _kind == "unix_path" and (low in SLASH_EXCLUSIONS or low in skip_lower):
                 return token
             if _kind == "identifier" and low in skip_lower:
                 return token

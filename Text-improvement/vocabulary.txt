@@ -73,14 +73,15 @@ scss => SCSS
 sass => Sass
 sql => SQL
 nosql => NoSQL
- pr => PR
+pr => PR
 cli => CLI
 sdk => SDK
 api => API
 apis => APIs
 url => URL
 urls => URLs
-uri => URIs
+uri => URI
+uris => URIs
 uuid => UUID
 cors => CORS
 csrf => CSRF
@@ -131,7 +132,7 @@ AsyncIO
 httpx
 aiohttp
 Celery
- Dramatiq
+Dramatiq
 Django
 Flask
 Quart
@@ -239,6 +240,9 @@ Docker
 Docker Compose
 Kubernetes
 K8s
+kubectl
+cube control => kubectl
+kube control => kubectl
 Helm
 Terraform
 Pulumi

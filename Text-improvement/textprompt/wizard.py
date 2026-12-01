@@ -12,9 +12,10 @@ import logging
 import sys
 import webbrowser
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
-from promptcore.secrets import list_configured_providers, set_key
+from promptcore.llm.openai_compat import OpenAICompatibleBackend
+from promptcore.secrets import get as get_secret, list_configured_providers, set_key
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ def is_start_with_windows_enabled() -> bool:
 
 
 def set_start_with_windows(enabled: bool, executable_cmd: str | None = None) -> bool:
-    """Add or remove TextPrompt AI in `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`."""
+    """Add or remove TextPrompt AI in `HKCU\\Software\\Microsoft\\CurrentVersion\\Run`."""
     if not IS_WINDOWS:
         return False
     try:
@@ -52,7 +53,12 @@ def set_start_with_windows(enabled: bool, executable_cmd: str | None = None) -> 
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:
-                cmd = executable_cmd or f'"{sys.executable}" -m textprompt.main'
+                if executable_cmd:
+                    cmd = executable_cmd
+                elif getattr(sys, "frozen", False):
+                    cmd = f'"{sys.executable}"'
+                else:
+                    cmd = f'"{sys.executable}" -m textprompt.main'
                 winreg.SetValueEx(key, APP_REG_NAME, 0, winreg.REG_SZ, cmd)
             else:
                 try:
@@ -65,7 +71,7 @@ def set_start_with_windows(enabled: bool, executable_cmd: str | None = None) -> 
         return False
 
 
-def run_first_run_wizard_if_needed(force: bool = False) -> bool:
+def run_first_run_wizard_if_needed(force: bool = False, parent_root: Any = None) -> bool:
     """
     If no API keys are configured in `PromptCore` (or `force=True`), display the
     first-run onboarding wizard. Returns True if at least one key is configured or user chose local-only.
@@ -80,14 +86,15 @@ def run_first_run_wizard_if_needed(force: bool = False) -> bool:
     except Exception:
         return False
 
-    root = tk.Tk()
-    root.title("Welcome to TextPrompt AI (Cloud Free-Tier Edition)")
-    root.geometry("580x470")
-    root.resizable(False, False)
-    root.attributes("-topmost", True)
+    owns_root = parent_root is None
+    win = tk.Tk() if owns_root else tk.Toplevel(parent_root)
+    win.title("Welcome to TextPrompt AI (Cloud Free-Tier Edition)")
+    win.geometry("590x490")
+    win.resizable(False, False)
+    win.attributes("-topmost", True)
 
     header = tk.Label(
-        root,
+        win,
         text="TextPrompt AI — First-Run Setup",
         font=("Segoe UI", 13, "bold"),
         anchor="w",
@@ -99,12 +106,12 @@ def run_first_run_wizard_if_needed(force: bool = False) -> bool:
         "• Speed & Privacy: Simple typo/shorthand fixes run 100% locally in < 10 ms without leaving your PC.\n"
         "• Shared Keys: Keys are stored in Windows Credential Manager ('PromptCore') and shared with VoicePrompt AI."
     )
-    tk.Label(root, text=privacy_note, justify="left", fg="#3f3f46", wraplength=540).pack(
+    tk.Label(win, text=privacy_note, justify="left", fg="#3f3f46", wraplength=540).pack(
         fill="x", padx=18, pady=(0, 10)
     )
 
     entries: dict[str, tk.StringVar] = {}
-    form = tk.Frame(root)
+    form = tk.Frame(win)
     form.pack(fill="both", expand=True, padx=18)
 
     for prov_id, (label_text, url) in PROVIDER_SIGNUP_URLS.items():
@@ -115,17 +122,32 @@ def run_first_run_wizard_if_needed(force: bool = False) -> bool:
         link_btn = ttk.Button(row, text="Get Free Key ↗", width=15, command=lambda u=url: webbrowser.open(u))
         link_btn.pack(side="right")
 
-        var = tk.StringVar()
+        var = tk.StringVar(value=get_secret(prov_id) or "")
         ent = ttk.Entry(form, textvariable=var, show="*")
         ent.pack(fill="x", pady=(0, 6))
         entries[prov_id] = var
 
     startup_var = tk.BooleanVar(value=is_start_with_windows_enabled())
     ttk.Checkbutton(
-        root,
+        win,
         text="Start TextPrompt AI automatically when I sign in to Windows",
         variable=startup_var,
     ).pack(anchor="w", padx=18, pady=(6, 8))
+
+    def _verify_keys() -> None:
+        backend = OpenAICompatibleBackend()
+        results: list[str] = []
+        for prov_id, var in entries.items():
+            val = var.get().strip()
+            if not val:
+                continue
+            set_key(prov_id, val)
+            ok = backend.warmup(prov_id)
+            results.append(f"{prov_id}: {'✓ Verified' if ok else '✗ Failed / Invalid key'}")
+        if not results:
+            messagebox.showwarning("No Keys Entered", "Paste at least one free API key above to verify.", parent=win)
+        else:
+            messagebox.showinfo("Provider Key Check", "\n".join(results), parent=win)
 
     def _save_and_continue() -> None:
         saved_any = False
@@ -139,14 +161,16 @@ def run_first_run_wizard_if_needed(force: bool = False) -> bool:
                 "Setup Complete",
                 "API keys saved to Windows Credential Manager (PromptCore).\n"
                 "Select any text and press Ctrl+Alt+Space to refine!",
-                parent=root,
+                parent=win,
             )
-        root.destroy()
+        win.destroy()
 
-    btn_bar = tk.Frame(root)
+    btn_bar = tk.Frame(win)
     btn_bar.pack(fill="x", padx=18, pady=12)
     ttk.Button(btn_bar, text="Save & Start TextPrompt", command=_save_and_continue).pack(side="right", padx=(8, 0))
-    ttk.Button(btn_bar, text="Use Offline Rules Only", command=root.destroy).pack(side="right")
+    ttk.Button(btn_bar, text="Verify Keys", command=_verify_keys).pack(side="right", padx=(8, 0))
+    ttk.Button(btn_bar, text="Use Offline Rules Only", command=win.destroy).pack(side="right")
 
-    root.mainloop()
+    if owns_root:
+        win.mainloop()
     return True
