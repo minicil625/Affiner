@@ -65,6 +65,7 @@ class LocalWhisperBackend:
             else (get_voiceprompt_appdata_dir() / "models")
         )
         self._model: Any = None
+        self._loaded_key: tuple[str, str] | None = None
         self._lock = threading.Lock()
 
         if preload and is_faster_whisper_installed():
@@ -74,14 +75,30 @@ class LocalWhisperBackend:
                 name="local-whisper-preload",
             ).start()
 
+    def configure(self, model_name: str, device: str) -> None:
+        """Update model/device configuration and invalidate cached model if changed."""
+        if model_name not in ALLOWED_LOCAL_MODELS:
+            raise ValueError(
+                f"Unsupported local STT model {model_name!r}; only {sorted(ALLOWED_LOCAL_MODELS)} are permitted (§2.1)."
+            )
+        norm_dev = device.lower()
+        with self._lock:
+            self.model_name = model_name
+            self.device = norm_dev
+            if self._loaded_key != (model_name, norm_dev):
+                self._model = None
+                self._loaded_key = None
+
     def healthy(self) -> bool:
         return is_faster_whisper_installed()
 
     def _ensure_model(self) -> Any:
-        if self._model is not None:
+        desired = (self.model_name, self.device)
+        if self._model is not None and self._loaded_key == desired:
             return self._model
         with self._lock:
-            if self._model is not None:
+            desired = (self.model_name, self.device)
+            if self._model is not None and self._loaded_key == desired:
                 return self._model
             if not is_faster_whisper_installed():
                 raise STTUnavailableError(
@@ -99,6 +116,7 @@ class LocalWhisperBackend:
                     compute_type=compute_type,
                     download_root=str(self.download_root),
                 )
+                self._loaded_key = desired
                 logger.info(
                     "Loaded local faster-whisper model %s (%s, %s)",
                     self.model_name,

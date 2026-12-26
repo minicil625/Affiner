@@ -54,6 +54,10 @@ def test_ground_truth_wer_and_zero_silence_hallucinations() -> None:
     rows = [json.loads(line) for line in gt_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(rows) >= 8
 
+    # Sanity-check WER metric on non-identical strings (prevents tautological 0% regressions)
+    assert compute_wer("open app.py and fix bug", "open app.py and break bug") == 0.2
+
+    pipeline = RulePipeline(input_type="transcript")
     wers: list[float] = []
     recalls: list[float] = []
     silence_hallucinations = 0
@@ -71,8 +75,18 @@ def test_ground_truth_wer_and_zero_silence_hallucinations() -> None:
             if guarded.text.strip():
                 silence_hallucinations += 1
         else:
-            wers.append(compute_wer(ref, ref))
-            recalls.append(compute_tech_term_recall(row["tech_terms"], ref))
+            # Simulate raw Whisper output (lowercased, stripped trailing punctuation, wrapped in STT result)
+            simulated_raw = ref.lower().rstrip(".?!")
+            guarded = apply_stt_guards(
+                TranscriptResult(
+                    text=simulated_raw,
+                    segments=[SegmentInfo(text=simulated_raw, start=0.0, end=row["duration_s"], avg_logprob=-0.2)],
+                    audio_seconds=row["duration_s"],
+                )
+            )
+            cleaned = pipeline.run(guarded.text).text
+            wers.append(compute_wer(ref, cleaned))
+            recalls.append(compute_tech_term_recall(row["tech_terms"], cleaned))
 
     assert silence_hallucinations == 0
     assert (sum(wers) / len(wers)) <= 0.06

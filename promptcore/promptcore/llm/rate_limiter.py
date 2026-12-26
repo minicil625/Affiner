@@ -63,6 +63,10 @@ class RateLimiter:
         self._header_overrides: dict[
             str, tuple[float, int | None, int | None, int | None, int | None]
         ] = {}
+        # Cached daily usage snapshot from usage.json to avoid FileLock + JSON parse on every candidate check
+        self._daily_cache_day: str | None = None
+        self._daily_cache_mtime_ns: int | None = None
+        self._daily_cache_providers: dict[str, dict[str, Any]] = {}
 
     def _prune_minute_window(self, provider: str, now: float) -> list[tuple[float, int]]:
         events = self._minute_events.get(provider, [])
@@ -70,6 +74,39 @@ class RateLimiter:
         kept = [(ts, tok) for ts, tok in events if ts > cutoff]
         self._minute_events[provider] = kept
         return kept
+
+    def _stat_mtime_ns(self) -> int | None:
+        try:
+            return self.usage_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _get_daily_providers_cached(self, today: str) -> dict[str, dict[str, Any]]:
+        """
+        Return cached daily usage map if `usage.json` mtime_ns and UTC day match,
+        otherwise refresh under `FileLock`. Eliminates repeated disk/lock overhead in `has_capacity()`.
+        """
+        cur_mtime = self._stat_mtime_ns()
+        with self._mem_lock:
+            if self._daily_cache_day == today and self._daily_cache_mtime_ns == cur_mtime:
+                return self._daily_cache_providers
+
+        if cur_mtime is None:
+            with self._mem_lock:
+                self._daily_cache_day = today
+                self._daily_cache_mtime_ns = None
+                self._daily_cache_providers = {}
+                return self._daily_cache_providers
+
+        with self._file_lock:
+            data = self._read_usage_disk(today)
+            providers = dict(data.get("providers", {}))
+            fresh_mtime = self._stat_mtime_ns()
+        with self._mem_lock:
+            self._daily_cache_day = today
+            self._daily_cache_mtime_ns = fresh_mtime
+            self._daily_cache_providers = providers
+            return providers
 
     def _read_usage_disk(self, today: str) -> dict[str, Any]:
         """Read shared usage.json inside FileLock, resetting if UTC date rolled over."""
@@ -132,18 +169,17 @@ class RateLimiter:
             if used_tpm + estimated_tokens > max(estimated_tokens, int(lim.tpm * keep_ratio)):
                 return False
 
-        # 3. Check shared daily usage file (RPD / TPD)
+        # 3. Check shared daily usage file (RPD / TPD) via mtime-keyed cache
         today = _utc_day_str(now)
         try:
-            with self._file_lock:
-                data = self._read_usage_disk(today)
-                p_stats = data["providers"].get(norm, {"requests": 0, "tokens": 0})
-                used_rpd = int(p_stats.get("requests", 0))
-                used_tpd = int(p_stats.get("tokens", 0))
-                if used_rpd + 1 > max(1, int(lim.rpd * keep_ratio)):
-                    return False
-                if used_tpd + estimated_tokens > max(estimated_tokens, int(lim.tpd * keep_ratio)):
-                    return False
+            providers = self._get_daily_providers_cached(today)
+            p_stats = providers.get(norm, {"requests": 0, "tokens": 0})
+            used_rpd = int(p_stats.get("requests", 0))
+            used_tpd = int(p_stats.get("tokens", 0))
+            if used_rpd + 1 > max(1, int(lim.rpd * keep_ratio)):
+                return False
+            if used_tpd + estimated_tokens > max(estimated_tokens, int(lim.tpd * keep_ratio)):
+                return False
         except Exception as exc:
             logger.debug("FileLock read skipped in has_capacity: %s", exc)
 
@@ -205,6 +241,12 @@ class RateLimiter:
                 m_entry["requests"] = int(m_entry.get("requests", 0)) + 1
                 m_entry["tokens"] = int(m_entry.get("tokens", 0)) + total_tokens
                 self._write_usage_disk(data)
+                fresh_mtime = self._stat_mtime_ns()
+                providers_copy = dict(data.get("providers", {}))
+            with self._mem_lock:
+                self._daily_cache_day = today
+                self._daily_cache_mtime_ns = fresh_mtime
+                self._daily_cache_providers = providers_copy
         except Exception as exc:
             logger.warning("Failed to update shared usage.json: %s", exc)
 

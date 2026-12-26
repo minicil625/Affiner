@@ -7,18 +7,11 @@ Icon states:
   - green: flash on paste
   - red X: error
   - blue outline: offline / local-only
-Includes menus for Mode switching, STT Profile switching, Provider status & shared free-tier usage,
-Privacy toggles (`allow_cloud_audio`, `allow_cloud_text`, `exclude_training_providers`),
-Re-run last transcript, Add word to vocabulary, Manage API keys, Setup wizard, Open/Reload config,
-View log, Pause hotkeys, Start with Windows, and Quit.
 """
 
 from __future__ import annotations
 
 import logging
-import os
-import subprocess
-import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -26,7 +19,11 @@ from typing import Any, Literal
 
 from PIL import Image, ImageDraw
 
-from promptcore.secrets import KNOWN_PROVIDERS, get as get_secret, set_key
+from promptcore.desktop.dialogs import (
+    open_file_in_os,
+    prompt_add_vocabulary_word as _shared_prompt_add_vocab,
+    prompt_manage_api_keys as _shared_prompt_manage_keys,
+)
 from voiceprompt.wizard import (
     is_start_with_windows_enabled,
     run_first_run_wizard_if_needed,
@@ -72,57 +69,19 @@ def create_tray_icon_image(state: TrayState = "idle", size: int = 64) -> Image.I
     return img
 
 
-def open_file_in_os(path: Path) -> None:
-    """Open a config or log file in the user's default editor."""
-    try:
-        if sys.platform == "win32":
-            os.startfile(str(path))  # type: ignore[attr-defined]
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
-        else:
-            subprocess.Popen(["xdg-open", str(path)])
-    except Exception as exc:
-        logger.warning("Could not open %s: %s", path, exc)
-
-
 def prompt_add_vocabulary_word(
     vocab_file: Path,
     on_added: Callable[[str], None] | None = None,
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
 ) -> None:
-    """
-    Show a Tkinter dialog to append a new term/alias to `vocabulary.txt` (Task 4.5).
-    Dispatches onto the shared Tkinter UI thread via `ui_runner` when available.
-    """
-    def _show_on_root(parent_root: Any = None) -> None:
-        try:
-            import tkinter as tk
-            from tkinter import simpledialog
-
-            owns_root = parent_root is None
-            dlg_parent = tk.Tk() if owns_root else parent_root
-            if owns_root:
-                dlg_parent.withdraw()
-                dlg_parent.attributes("-topmost", True)
-            entry = simpledialog.askstring(
-                "Add Word to Vocabulary — VoicePrompt AI",
-                "Enter canonical term (e.g. 'FastAPI') or spoken alias (e.g. 'cube control => kubectl'):",
-                parent=dlg_parent,
-            )
-            if owns_root:
-                dlg_parent.destroy()
-            if entry and entry.strip():
-                cleaned = entry.strip()
-                with vocab_file.open("a", encoding="utf-8") as f:
-                    f.write(f"\n{cleaned}\n")
-                if on_added:
-                    on_added(cleaned)
-        except Exception as exc:
-            logger.warning("Add vocabulary dialog failed: %s", exc)
-
-    if ui_runner and ui_runner(_show_on_root):
-        return
-    threading.Thread(target=_show_on_root, daemon=True, name="vocab-dialog").start()
+    """Show a non-blocking Tkinter dialog to append a new term/alias to `vocabulary.txt`."""
+    _shared_prompt_add_vocab(
+        vocab_file,
+        title="Add Word to Vocabulary — VoicePrompt AI",
+        prompt_text="Enter canonical term (e.g. 'FastAPI') or spoken alias (e.g. 'cube control => kubectl'):",
+        on_added=on_added,
+        ui_runner=ui_runner,
+    )
 
 
 def prompt_manage_api_keys(
@@ -130,56 +89,11 @@ def prompt_manage_api_keys(
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
 ) -> None:
     """Show a dialog allowing the user to set/update a provider's API key in `PromptCore` keyring."""
-    def _show_on_root(parent_root: Any = None) -> None:
-        try:
-            import tkinter as tk
-            from tkinter import messagebox, ttk
-
-            owns_root = parent_root is None
-            win = tk.Tk() if owns_root else tk.Toplevel(parent_root)
-            win.title("Manage Free-Tier API Keys (PromptCore)")
-            win.geometry("420x210")
-            win.resizable(False, False)
-            win.attributes("-topmost", True)
-
-            pad = {"padx": 14, "pady": 6}
-            tk.Label(win, text="Provider (shared with TextPrompt AI):").pack(anchor="w", **pad)
-            provider_var = tk.StringVar(value="groq")
-            combo = ttk.Combobox(win, textvariable=provider_var, values=list(KNOWN_PROVIDERS), state="readonly")
-            combo.pack(fill="x", **pad)
-
-            tk.Label(win, text="API Key (stored in Windows Credential Manager):").pack(anchor="w", **pad)
-            key_var = tk.StringVar(value=get_secret("groq") or "")
-            key_entry = ttk.Entry(win, textvariable=key_var, show="*")
-            key_entry.pack(fill="x", **pad)
-
-            def _on_provider_select(_: Any = None) -> None:
-                p = provider_var.get()
-                key_var.set(get_secret(p) or "")
-
-            combo.bind("<<ComboboxSelected>>", _on_provider_select)
-
-            def _save() -> None:
-                p = provider_var.get()
-                val = key_var.get().strip()
-                if val and set_key(p, val):
-                    if on_saved:
-                        on_saved(p)
-                    messagebox.showinfo("Saved", f"API key for '{p}' saved to PromptCore keyring.", parent=win)
-                    win.destroy()
-
-            btn_frame = tk.Frame(win)
-            btn_frame.pack(fill="x", padx=14, pady=12)
-            ttk.Button(btn_frame, text="Save Key", command=_save).pack(side="right", padx=(6, 0))
-            ttk.Button(btn_frame, text="Cancel", command=win.destroy).pack(side="right")
-            if owns_root:
-                win.mainloop()
-        except Exception as exc:
-            logger.warning("API key dialog failed: %s", exc)
-
-    if ui_runner and ui_runner(_show_on_root):
-        return
-    threading.Thread(target=_show_on_root, daemon=True, name="apikey-dialog").start()
+    _shared_prompt_manage_keys(
+        peer_app_name="TextPrompt AI",
+        on_saved=on_saved,
+        ui_runner=ui_runner,
+    )
 
 
 class TrayApp:
@@ -208,6 +122,7 @@ class TrayApp:
         log_path: Path,
         ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
         on_vocab_added: Callable[[str], None] | None = None,
+        get_idle_state: Callable[[], TrayState] | None = None,
     ) -> None:
         self.get_active_mode = get_active_mode
         self.set_active_mode = set_active_mode
@@ -229,22 +144,50 @@ class TrayApp:
         self.log_path = log_path
         self.ui_runner = ui_runner
         self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
+        self.get_idle_state = get_idle_state or (
+            lambda: "offline" if (not self.get_privacy_flags()[0] and not self.get_privacy_flags()[1]) else "idle"
+        )
 
         self._icon: Any = None
         self._state: TrayState = "idle"
+        self._state_lock = threading.Lock()
+        self._flash_timer: threading.Timer | None = None
         self._thread: threading.Thread | None = None
 
     def set_state(self, state: TrayState, flash_back_ms: int | None = None) -> None:
-        self._state = state
-        if self._icon is not None:
+        with self._state_lock:
+            if self._flash_timer is not None:
+                self._flash_timer.cancel()
+                self._flash_timer = None
+            self._state = state
+            icon = self._icon
+            if flash_back_ms is not None:
+                def _revert() -> None:
+                    self.set_state(self.get_idle_state())
+
+                t = threading.Timer(flash_back_ms / 1000.0, _revert)
+                t.daemon = True
+                self._flash_timer = t
+                t.start()
+        if icon is not None:
             try:
-                self._icon.icon = create_tray_icon_image(state)
+                icon.icon = create_tray_icon_image(state)
             except Exception:
                 pass
-        if flash_back_ms is not None:
-            t = threading.Timer(flash_back_ms / 1000.0, lambda: self.set_state("idle"))
-            t.daemon = True
-            t.start()
+
+    def _open_setup_wizard(self) -> None:
+        def _launch(root: Any = None) -> None:
+            run_first_run_wizard_if_needed(
+                force=True,
+                parent_root=root,
+                config_path=self.config_path,
+                on_saved=self.on_reload,
+            )
+
+        if self.ui_runner:
+            self.ui_runner(_launch)
+        else:
+            threading.Thread(target=_launch, daemon=True).start()
 
     def _build_menu(self) -> Any:
         from pystray import Menu, MenuItem
@@ -354,21 +297,7 @@ class TrayApp:
                     ui_runner=self.ui_runner,
                 ),
             ),
-            MenuItem(
-                "Run Setup Wizard…",
-                lambda _i, _m: (
-                    self.ui_runner(
-                        lambda root: run_first_run_wizard_if_needed(
-                            force=True, parent_root=root, config_path=self.config_path
-                        )
-                    )
-                    if self.ui_runner
-                    else threading.Thread(
-                        target=lambda: run_first_run_wizard_if_needed(force=True, config_path=self.config_path),
-                        daemon=True,
-                    ).start()
-                ),
-            ),
+            MenuItem("Run Setup Wizard…", lambda _i, _m: self._open_setup_wizard()),
             Menu.SEPARATOR,
             MenuItem(
                 "Pause Hotkeys",
@@ -409,9 +338,14 @@ class TrayApp:
         self._thread.start()
 
     def stop(self) -> None:
-        if self._icon is not None:
+        with self._state_lock:
+            if self._flash_timer is not None:
+                self._flash_timer.cancel()
+                self._flash_timer = None
+            icon = self._icon
+            self._icon = None
+        if icon is not None:
             try:
-                self._icon.stop()
+                icon.stop()
             except Exception:
                 pass
-            self._icon = None

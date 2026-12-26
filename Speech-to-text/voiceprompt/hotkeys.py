@@ -12,42 +12,33 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
-from voiceprompt.config import HotkeysConfig
-from voiceprompt.keys import (
-    NAMED_VK_MAP,
-    VK_CONTROL,
-    VK_LCONTROL,
+from promptcore.desktop.win32_keys import (
+    IS_WINDOWS,
+    MOD_ALT,
+    MOD_CONTROL,
+    MOD_NOREPEAT,
+    MOD_SHIFT,
+    MOD_WIN,
     VK_LSHIFT,
-    VK_LWIN,
-    VK_MENU,
-    VK_RCONTROL,
     VK_RSHIFT,
-    VK_RWIN,
     VK_SHIFT,
+    WM_HOTKEY,
+    WM_QUIT,
+    check_altgr_conflicts as _shared_check_altgr_conflicts,
     is_key_pressed,
-    parse_shortcut_vks,
     send_start_menu_mask_key,
+    shortcut_to_pynput_format,
+    shortcut_to_win32_modifiers_and_vk,
 )
+from voiceprompt.config import HotkeysConfig
 
 logger = logging.getLogger(__name__)
-
-IS_WINDOWS: Final[bool] = sys.platform == "win32"
-
-MOD_ALT: Final[int] = 0x0001
-MOD_CONTROL: Final[int] = 0x0002
-MOD_SHIFT: Final[int] = 0x0004
-MOD_WIN: Final[int] = 0x0008
-MOD_NOREPEAT: Final[int] = 0x4000
-
-WM_HOTKEY: Final[int] = 0x0312
-WM_QUIT: Final[int] = 0x0012
 
 PTT_HOLD_DELAY_S: Final[float] = 0.120  # 120 ms hold before recording starts (Task 1.6)
 
@@ -59,76 +50,19 @@ class HotkeyEvent:
     timestamp: float
 
 
-def shortcut_to_win32_modifiers_and_vk(shortcut: str) -> tuple[int, int]:
-    """Convert `'ctrl+alt+shift+1'` into `(MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, ord('1'))`."""
-    mod_vks, primary_vk = parse_shortcut_vks(shortcut)
-    win_mods = MOD_NOREPEAT
-    for m_vk in mod_vks:
-        if m_vk == VK_CONTROL:
-            win_mods |= MOD_CONTROL
-        elif m_vk == VK_MENU:
-            win_mods |= MOD_ALT
-        elif m_vk == VK_SHIFT:
-            win_mods |= MOD_SHIFT
-        elif m_vk == VK_LWIN:
-            win_mods |= MOD_WIN
-    return win_mods, primary_vk
-
-
-def shortcut_to_pynput_format(shortcut: str) -> str:
-    """Convert `'ctrl+alt+shift+space'` into `'<ctrl>+<alt>+<shift>+<space>'` for pynput fallback."""
-    parts = [p.strip().lower() for p in shortcut.split("+") if p.strip()]
-    formatted: list[str] = []
-    for p in parts:
-        if len(p) == 1 and ("a" <= p <= "z" or "0" <= p <= "9"):
-            formatted.append(p)
-        elif p in NAMED_VK_MAP:
-            canon = "ctrl" if p == "control" else ("cmd" if p in ("win", "super") else p)
-            formatted.append(f"<{canon}>")
-        else:
-            formatted.append(p)
-    return "+".join(formatted)
-
-
 def check_altgr_conflicts(hotkeys_cfg: HotkeysConfig) -> list[str]:
     """Detect if any configured shortcut collides with an `AltGr` binding on the active layout."""
-    if not IS_WINDOWS:
-        return []
-    conflicts: list[str] = []
-    try:
-        user32 = ctypes.windll.user32
-        hkl = user32.GetKeyboardLayout(0)
-        altgr_vks: set[int] = set()
-        for ch_code in range(0x21, 0x100):
-            res = int(user32.VkKeyScanExW(ctypes.c_wchar(chr(ch_code)), hkl))
-            if res == -1:
-                continue
-            vk = res & 0xFF
-            shift_state = (res >> 8) & 0xFF
-            if (shift_state & 6) == 6:
-                altgr_vks.add(vk)
-
-        if not altgr_vks:
-            return []
-
-        for shortcut_str in (
+    return _shared_check_altgr_conflicts(
+        (
             hotkeys_cfg.toggle,
             hotkeys_cfg.mode_1,
             hotkeys_cfg.mode_2,
             hotkeys_cfg.mode_3,
             hotkeys_cfg.cycle_mode,
             hotkeys_cfg.rerun_last,
-        ):
-            try:
-                win_mods, vk = shortcut_to_win32_modifiers_and_vk(shortcut_str)
-                # Only warn when Ctrl+Alt is used WITHOUT Shift
-                if (win_mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT)) == (MOD_CONTROL | MOD_ALT) and vk in altgr_vks:
-                    conflicts.append(shortcut_str)
-            except Exception:
-                continue
-    except Exception:
-        return []
-    return conflicts
+        ),
+        ignore_when_shift=True,
+    )
 
 
 class VoiceHotkeyManager:
@@ -149,6 +83,7 @@ class VoiceHotkeyManager:
 
         self._paused = False
         self._stop_event = threading.Event()
+        self._loop_ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._thread_id: int | None = None
         self._pynput_hotkeys: Any = None
@@ -168,8 +103,27 @@ class VoiceHotkeyManager:
         return self._paused
 
     def set_paused(self, paused: bool) -> None:
-        self._paused = paused
+        should_cancel = False
+        with self._lock:
+            self._paused = paused
+            if paused:
+                if self._ptt_timer is not None:
+                    self._ptt_timer.cancel()
+                    self._ptt_timer = None
+                if self._ptt_recording_started:
+                    should_cancel = True
+                self._ptt_combo_down = False
+                self._ptt_recording_started = False
+                self._ptt_cancelled_by_extra_key = False
+                self._ptt_one_shot_mode = None
         logger.info("Global hotkeys %s.", "paused" if paused else "resumed")
+        if should_cancel:
+            # Force-dispatch ptt_cancel so an in-progress PTT recording never wedges when paused mid-hold
+            event = HotkeyEvent(action="ptt_cancel", mode=None, timestamp=time.perf_counter())
+            try:
+                self.on_trigger(event)
+            except Exception as exc:
+                logger.error("Error cancelling PTT on pause: %s", exc)
 
     def _action_table(self) -> list[tuple[int, str, str | None, str]]:
         return [
@@ -195,6 +149,8 @@ class VoiceHotkeyManager:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
+            self._loop_ready.clear()
+            self._thread_id = None
             self._start_ptt_listener()
             self._thread = threading.Thread(
                 target=self._run_loop,
@@ -205,14 +161,33 @@ class VoiceHotkeyManager:
 
     def stop(self) -> None:
         self._stop_event.set()
-        if self._ptt_timer is not None:
-            self._ptt_timer.cancel()
-            self._ptt_timer = None
-        if IS_WINDOWS and self._thread_id is not None:
-            try:
-                ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
-            except Exception:
-                pass
+        with self._lock:
+            if self._ptt_timer is not None:
+                self._ptt_timer.cancel()
+                self._ptt_timer = None
+            self._ptt_combo_down = False
+            self._ptt_recording_started = False
+            self._ptt_cancelled_by_extra_key = False
+            self._ptt_one_shot_mode = None
+        if IS_WINDOWS:
+            if self._thread is not None and self._thread.is_alive():
+                self._loop_ready.wait(timeout=0.5)
+            tid = self._thread_id
+            if tid is not None:
+                try:
+                    from ctypes import wintypes
+
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    user32.PostThreadMessageW.argtypes = [
+                        wintypes.DWORD,
+                        wintypes.UINT,
+                        wintypes.WPARAM,
+                        wintypes.LPARAM,
+                    ]
+                    user32.PostThreadMessageW.restype = wintypes.BOOL
+                    user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+                except Exception:
+                    pass
         for listener in (self._pynput_hotkeys, self._ptt_kb_listener, self._ptt_mouse_listener):
             if listener is not None:
                 try:
@@ -225,6 +200,7 @@ class VoiceHotkeyManager:
         if self._thread is not None:
             self._thread.join(timeout=1.5)
             self._thread = None
+            self._thread_id = None
 
     def reload(self, new_cfg: HotkeysConfig) -> None:
         """Re-register shortcuts when `config.yaml` is hot-reloaded."""
@@ -237,13 +213,23 @@ class VoiceHotkeyManager:
 
     def _on_ptt_hold_confirmed(self) -> None:
         with self._lock:
-            if not self._ptt_combo_down or self._ptt_cancelled_by_extra_key or self._ptt_recording_started:
+            if (
+                self._paused
+                or not self._ptt_combo_down
+                or self._ptt_cancelled_by_extra_key
+                or self._ptt_recording_started
+            ):
                 return
             self._ptt_recording_started = True
             mode = self._ptt_one_shot_mode
         self._dispatch("ptt_start", mode)
 
-    def handle_ptt_combo_state(self, combo_active: bool, extra_key_pressed: bool = False, shift_held: bool = False) -> None:
+    def handle_ptt_combo_state(
+        self,
+        combo_active: bool,
+        extra_key_pressed: bool = False,
+        shift_held: bool = False,
+    ) -> None:
         """
         Core Push-to-Talk state machine (Task 1.6):
           - When `combo_active` transitions True: starts a 120 ms timer before `ptt_start`.
@@ -252,14 +238,13 @@ class VoiceHotkeyManager:
           - When `combo_active` transitions False after recording started: sends the Start-menu
             mask key (`0xE8`) and dispatches `ptt_stop`.
         """
-        if self._paused:
-            return
-
         dispatch_action: str | None = None
         dispatch_mode: str | None = None
         should_mask_win = False
 
         with self._lock:
+            if self._paused:
+                return
             if extra_key_pressed and self._ptt_combo_down:
                 self._ptt_cancelled_by_extra_key = True
                 if self._ptt_timer is not None:
@@ -370,14 +355,24 @@ class VoiceHotkeyManager:
 
     def _run_loop(self) -> None:
         if not IS_WINDOWS:
+            self._loop_ready.set()
             self._start_pynput_fallback(self._action_table())
             return
 
         from ctypes import wintypes
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
         self._thread_id = int(kernel32.GetCurrentThreadId())
+        msg = wintypes.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._loop_ready.set()
+
+        if self._stop_event.is_set():
+            return
 
         registered_ids: dict[int, tuple[str, str | None]] = {}
         failed_entries: list[tuple[int, str, str | None, str]] = []
@@ -414,7 +409,6 @@ class VoiceHotkeyManager:
                 except Exception:
                     pass
 
-        msg = wintypes.MSG()
         try:
             while not self._stop_event.is_set():
                 ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
@@ -436,12 +430,13 @@ class VoiceHotkeyManager:
 
     def _start_pynput_fallback(self, entries: list[tuple[int, str, str | None, str]]) -> None:
         try:
+            from functools import partial
             from pynput import keyboard
 
             mapping: dict[str, Callable[[], None]] = {}
             for _, action, mode, shortcut_str in entries:
                 pynput_str = shortcut_to_pynput_format(shortcut_str)
-                mapping[pynput_str] = lambda a=action, m=mode: self._dispatch(a, m)
+                mapping[pynput_str] = partial(self._dispatch, action, mode)
 
             if mapping:
                 self._pynput_hotkeys = keyboard.GlobalHotKeys(mapping)
@@ -449,3 +444,21 @@ class VoiceHotkeyManager:
                 self._pynput_hotkeys.start()
         except Exception as exc:
             logger.error("Failed to start pynput fallback listener: %s", exc)
+
+
+__all__ = [
+    "IS_WINDOWS",
+    "MOD_ALT",
+    "MOD_CONTROL",
+    "MOD_NOREPEAT",
+    "MOD_SHIFT",
+    "MOD_WIN",
+    "PTT_HOLD_DELAY_S",
+    "WM_HOTKEY",
+    "WM_QUIT",
+    "HotkeyEvent",
+    "VoiceHotkeyManager",
+    "check_altgr_conflicts",
+    "shortcut_to_pynput_format",
+    "shortcut_to_win32_modifiers_and_vk",
+]

@@ -10,21 +10,23 @@ Architecture:
 from __future__ import annotations
 
 import argparse
-import ctypes
 import logging
 import queue
 import sys
 import threading
 import time
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Final
 
+from promptcore.desktop.runtime import (
+    KeyRedactingFormatter as KeyRedactingFormatter,
+    SingleInstanceLock as _SharedSingleInstanceLock,
+    setup_logging as _shared_setup_logging,
+)
 from promptcore.prompt_engine import ProcessResult, PromptEngine
 from promptcore.prompts.builder import ModeName
 from promptcore.rules.shorthand import load_shorthand_file
 from promptcore.secrets import clear_cache as clear_secret_cache
-from promptcore.secrets import redact_key
 from promptcore.vocab import Vocabulary
 from textprompt.config import (
     AppSettings,
@@ -45,9 +47,7 @@ from textprompt.wizard import run_first_run_wizard_if_needed
 
 logger = logging.getLogger("textprompt")
 
-IS_WINDOWS: Final[bool] = sys.platform == "win32"
 MUTEX_NAME: Final[str] = "Global\\TextPromptAI_SingleInstance_Mutex"
-ERROR_ALREADY_EXISTS: Final[int] = 183
 
 MODE_CYCLE_ORDER: Final[tuple[ModeName, ...]] = (
     "clean_only",
@@ -68,69 +68,15 @@ MODE_PROGRESS_TEXT: Final[dict[ModeName, str]] = {
 }
 
 
-class KeyRedactingFormatter(logging.Formatter):
-    """Ensures no API key is ever written to disk logs (Task 6.2)."""
-
-    _guard = threading.local()
-
-    def format(self, record: logging.LogRecord) -> str:
-        raw = super().format(record)
-        if getattr(self._guard, "active", False):
-            return raw
-        self._guard.active = True
-        try:
-            return redact_key(raw)
-        finally:
-            self._guard.active = False
-
-
 def setup_logging() -> Path:
-    log_dir = get_textprompt_appdata_dir() / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "textprompt.log"
-
-    root_logger = logging.getLogger()
-    root_logger.setLevel(logging.INFO)
-    fmt = KeyRedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-
-    file_handler = RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-    file_handler.setFormatter(fmt)
-    root_logger.addHandler(file_handler)
-
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(fmt)
-    root_logger.addHandler(console_handler)
-
-    return log_file
+    return _shared_setup_logging(get_textprompt_appdata_dir(), "textprompt.log")
 
 
-class SingleInstanceLock:
+class SingleInstanceLock(_SharedSingleInstanceLock):
     """Acquires a named Win32 mutex so only one instance of TextPrompt AI runs at a time."""
 
     def __init__(self, name: str = MUTEX_NAME) -> None:
-        self.name = name
-        self._handle: int | None = None
-
-    def acquire(self) -> bool:
-        if not IS_WINDOWS:
-            return True
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, self.name)
-        if not handle:
-            return True
-        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
-            return False
-        self._handle = int(handle)
-        return True
-
-    def release(self) -> None:
-        if IS_WINDOWS and self._handle:
-            try:
-                ctypes.windll.kernel32.CloseHandle(self._handle)
-            except Exception:
-                pass
-            self._handle = None
+        super().__init__(name=name)
 
 
 class TextPromptOrchestrator:
@@ -333,7 +279,7 @@ class TextPromptOrchestrator:
             HotkeyEvent(action=event.action, mode=target_mode, timestamp=event.timestamp)
         )
 
-    def handle_trigger_once(self, mode: ModeName) -> ProcessResult | None:
+    def handle_trigger_once(self, mode: ModeName, *, sync_restore: bool = False) -> ProcessResult | None:
         """
         Execute a single `capture -> process -> replace` cycle on the worker thread.
         """
@@ -376,7 +322,7 @@ class TextPromptOrchestrator:
                 local_only=cap.local_only,
             )
         finally:
-            self.overlay.hide()
+            self.overlay.hide_progress()
 
         pasted_ok, paste_ms = replace_selection(
             text=proc_res.output,
@@ -385,6 +331,7 @@ class TextPromptOrchestrator:
             process_name=cap.process_name,
             settings=settings_snap,
             on_notice=self._notify_user,
+            sync_restore=sync_restore,
         )
 
         if pasted_ok:
@@ -521,7 +468,7 @@ def main() -> int:
     try:
         app = TextPromptOrchestrator()
         if args.once:
-            app.handle_trigger_once(args.once)  # type: ignore[arg-type]
+            app.handle_trigger_once(args.once, sync_restore=True)  # type: ignore[arg-type]
             return 0
         app.run()
         return 0

@@ -177,3 +177,65 @@ def test_undo_manager_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ok_zero is False
     assert pasted_texts[-1] == "before zero"
     assert sent_shortcuts == ["ctrl+z"]
+
+
+def test_replace_selection_sync_restore_runs_before_returning(monkeypatch: pytest.MonkeyPatch) -> None:
+    restored: list[ClipboardBackup] = []
+    monkeypatch.setattr(injector_mod, "write_clipboard_unicode_text", lambda _t: True)
+    monkeypatch.setattr(injector_mod, "get_foreground_window_info", lambda: (555, "notepad.exe", False))
+    monkeypatch.setattr(injector_mod, "release_modifiers", lambda **_: None)
+    monkeypatch.setattr(injector_mod, "send_shortcut", lambda _s: None)
+    monkeypatch.setattr(injector_mod, "get_clipboard_sequence_number", lambda: 7)
+    monkeypatch.setattr(injector_mod, "restore_clipboard", lambda b: restored.append(b) or True)
+
+    settings = AppSettings()
+    settings.paste.restore_clipboard = True
+    settings.paste.restore_delay_ms = 50
+    backup = ClipboardBackup(formats={13: "prior"})
+
+    pasted, _ = replace_selection(
+        text="Refined.",
+        backup=backup,
+        target_hwnd=555,
+        process_name="notepad.exe",
+        settings=settings,
+        sync_restore=True,
+    )
+    assert pasted is True
+    assert len(restored) == 1
+    assert restored[0] is backup
+
+
+def test_tray_app_flash_timer_cancels_and_reverts_to_offline(tmp_path: Path) -> None:
+    import time
+
+    from textprompt.tray_app import TrayApp
+
+    cloud_enabled = {"val": False}
+    tray = TrayApp(
+        get_active_mode=lambda: "clean_only",
+        set_active_mode=lambda _: None,
+        get_last_telemetry=lambda: {},
+        get_daily_usage=lambda: {},
+        get_privacy_flags=lambda: (cloud_enabled["val"], False),
+        toggle_allow_cloud=lambda: None,
+        toggle_exclude_training=lambda: None,
+        is_paused=lambda: False,
+        toggle_pause=lambda: None,
+        on_undo=lambda: None,
+        on_reload=lambda: None,
+        on_quit=lambda: None,
+        config_path=tmp_path / "config.yaml",
+        vocab_path=tmp_path / "vocabulary.txt",
+        log_path=tmp_path / "textprompt.log",
+    )
+    tray.set_state("done", flash_back_ms=60)
+    time.sleep(0.15)
+    assert tray._state == "offline"
+
+    # Starting a new state cancels any pending flash timer
+    tray.set_state("done", flash_back_ms=200)
+    tray.set_state("refining")
+    assert tray._flash_timer is None
+    assert tray._state == "refining"
+    tray.stop()

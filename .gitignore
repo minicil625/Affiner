@@ -13,6 +13,13 @@ build/
 dist/
 *.egg-info/
 *.spec
+!Text-improvement/textprompt.spec
+!Speech-to-text/voiceprompt.spec
+
+# Test, lint & type-check caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
 # Secrets & API Keys (never commit!)
 .env
@@ -23,10 +30,17 @@ dist/
 providers.yaml
 usage.json
 
-# Pickled SymSpell cache & recorded eval caches
+# SymSpell cache & recorded eval caches
 *.pkl
 *.pickle
+symspell.json
 recorded_responses/
+
+# Launch video temporary render artifacts
+launch-video/*.wav
+launch-video/chunks_*/
+launch-video/contact_frames_*/
+launch-video/contact_sheet_*.png
 
 # Logs & local benchmark outputs
 *.log

@@ -12,7 +12,6 @@ Architecture:
 from __future__ import annotations
 
 import argparse
-import ctypes
 import logging
 import queue
 import sys
@@ -20,12 +19,16 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Final, Literal
 
 import numpy as np
 
+from promptcore.desktop.runtime import (
+    KeyRedactingFormatter as KeyRedactingFormatter,
+    SingleInstanceLock as _SharedSingleInstanceLock,
+    setup_logging as _shared_setup_logging,
+)
 from promptcore.prompt_engine import (
     ProcessResult,
     PromptEngine,
@@ -42,7 +45,6 @@ from promptcore.prompts.schemas import (
     render_mode3_output,
 )
 from promptcore.secrets import clear_cache as clear_secret_cache
-from promptcore.secrets import redact_key
 from promptcore.vocab import Vocabulary
 from voiceprompt.audio_recorder import AudioRecorder
 from voiceprompt.config import (
@@ -72,9 +74,7 @@ from voiceprompt.wizard import run_first_run_wizard_if_needed
 
 logger = logging.getLogger("voiceprompt")
 
-IS_WINDOWS: Final[bool] = sys.platform == "win32"
 MUTEX_NAME: Final[str] = "Global\\VoicePromptAI_SingleInstance_Mutex"
-ERROR_ALREADY_EXISTS: Final[int] = 183
 
 MODE_CYCLE_ORDER: Final[tuple[ModeName, ...]] = (
     "clean_only",
@@ -95,69 +95,15 @@ MODE_PROGRESS_TEXT: Final[dict[ModeName, str]] = {
 }
 
 
-class KeyRedactingFormatter(logging.Formatter):
-    """Ensures no API key is ever written to disk logs (Task 6.2)."""
-
-    _guard = threading.local()
-
-    def format(self, record: logging.LogRecord) -> str:
-        raw = super().format(record)
-        if getattr(self._guard, "active", False):
-            return raw
-        self._guard.active = True
-        try:
-            return redact_key(raw)
-        finally:
-            self._guard.active = False
-
-
 def setup_logging() -> Path:
-    log_dir = get_voiceprompt_appdata_dir() / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = log_dir / "voiceprompt.log"
-
-    root_logger = logging.getLogger()
-    root_logger.setLevel(logging.INFO)
-    fmt = KeyRedactingFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
-
-    file_handler = RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-    file_handler.setFormatter(fmt)
-    root_logger.addHandler(file_handler)
-
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(fmt)
-    root_logger.addHandler(console_handler)
-
-    return log_file
+    return _shared_setup_logging(get_voiceprompt_appdata_dir(), "voiceprompt.log")
 
 
-class SingleInstanceLock:
+class SingleInstanceLock(_SharedSingleInstanceLock):
     """Acquires a named Win32 mutex so only one instance of VoicePrompt AI runs at a time."""
 
     def __init__(self, name: str = MUTEX_NAME) -> None:
-        self.name = name
-        self._handle: int | None = None
-
-    def acquire(self) -> bool:
-        if not IS_WINDOWS:
-            return True
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, self.name)
-        if not handle:
-            return True
-        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            kernel32.CloseHandle(handle)
-            return False
-        self._handle = int(handle)
-        return True
-
-    def release(self) -> None:
-        if IS_WINDOWS and self._handle:
-            try:
-                ctypes.windll.kernel32.CloseHandle(self._handle)
-            except Exception:
-                pass
-            self._handle = None
+        super().__init__(name=name)
 
 
 @dataclass(frozen=True)

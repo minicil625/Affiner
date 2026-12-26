@@ -421,3 +421,59 @@ def test_vad_direct_onnx_v5_pure_numpy_and_trim_if_speech() -> None:
     assert fake_session.calls == expected_frames
 
 
+def test_audio_recorder_preserves_short_tail_after_incremental_prefix_pop() -> None:
+    from voiceprompt.audio_recorder import AudioRecorder
+    from voiceprompt.config import RecordingConfig
+
+    cfg = RecordingConfig(min_seconds=0.5, post_roll_ms=0)
+    rec = AudioRecorder(config=cfg)
+
+    # 1. Standalone short clip (< 0.5s) is discarded
+    rec._recording = True
+    rec.feed_block(np.ones(1600, dtype=np.float32) * 0.1)  # 0.1s
+    short_out = rec.stop(apply_post_roll=False)
+    assert short_out.size == 0
+
+    # 2. After an incremental prefix is popped, a short 0.1s final tail is preserved
+    rec._recording = True
+    rec.feed_block(np.ones(16000, dtype=np.float32) * 0.1)  # 1.0s
+    prefix = rec.pop_prefix_samples(14400)  # pop 0.9s, leaving 0.1s tail
+    assert prefix.size == 14400
+    tail = rec.stop(apply_post_roll=False)
+    assert tail.size == 1600
+
+
+def test_voice_hotkey_manager_pause_while_ptt_held_cancels_cleanly() -> None:
+    from voiceprompt.config import HotkeysConfig
+    from voiceprompt.hotkeys import HotkeyEvent, VoiceHotkeyManager
+
+    events: list[HotkeyEvent] = []
+    mgr = VoiceHotkeyManager(HotkeysConfig(), on_trigger=events.append)
+
+    with mgr._lock:
+        mgr._ptt_combo_down = True
+        mgr._ptt_recording_started = True
+
+    mgr.set_paused(True)
+    assert any(e.action == "ptt_cancel" for e in events)
+    assert mgr._ptt_combo_down is False
+    assert mgr._ptt_recording_started is False
+
+
+def test_local_whisper_backend_configure_invalidates_cached_model() -> None:
+    from voiceprompt.stt.local_light import LocalWhisperBackend
+
+    backend = LocalWhisperBackend(model_name="base.en", device="cpu")
+    backend._model = object()
+    backend._loaded_key = ("base.en", "cpu")
+
+    backend.configure("base.en", "cpu")
+    assert backend._model is not None
+
+    backend.configure("small.en", "cpu")
+    assert backend._model is None
+    assert backend._loaded_key is None
+    assert backend.model_name == "small.en"
+
+
+

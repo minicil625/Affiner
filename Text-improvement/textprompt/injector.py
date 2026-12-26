@@ -14,12 +14,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
+from promptcore.desktop.win32_process import write_clipboard_unicode_text
 from textprompt.config import AppSettings
 from textprompt.keys import release_modifiers, send_shortcut
 from textprompt.text_capture import (
-    CF_UNICODETEXT,
     ClipboardBackup,
-    _open_clipboard_with_retry,
     get_clipboard_sequence_number,
     get_foreground_window_info,
     restore_clipboard,
@@ -30,7 +29,6 @@ logger = logging.getLogger(__name__)
 IS_WINDOWS: Final[bool] = sys.platform == "win32"
 
 if IS_WINDOWS:
-    import win32clipboard
     import win32gui
 
 
@@ -71,27 +69,6 @@ class UndoManager:
             return self._last is not None
 
 
-def write_clipboard_unicode_text(text: str) -> bool:
-    """Write `CF_UNICODETEXT` to the clipboard, normalizing `\\n` to `\\r\\n` on Windows."""
-    if not IS_WINDOWS:
-        return True
-    win_text = text.replace("\r\n", "\n").replace("\n", "\r\n")
-    if not _open_clipboard_with_retry():
-        return False
-    try:
-        win32clipboard.EmptyClipboard()
-        win32clipboard.SetClipboardData(CF_UNICODETEXT, win_text)
-        return True
-    except Exception as exc:
-        logger.error("Failed to write CF_UNICODETEXT to clipboard: %s", exc)
-        return False
-    finally:
-        try:
-            win32clipboard.CloseClipboard()
-        except Exception:
-            pass
-
-
 def replace_selection(
     text: str,
     backup: ClipboardBackup,
@@ -99,10 +76,14 @@ def replace_selection(
     process_name: str,
     settings: AppSettings,
     on_notice: Callable[[str], None] | None = None,
+    *,
+    sync_restore: bool = False,
 ) -> tuple[bool, float]:
     """
     Write `text` to the clipboard, verify `target_hwnd` is still focused, send Paste
     (`Ctrl+V` or `Ctrl+Shift+V`), and schedule clipboard restoration after `restore_delay_ms`.
+    When `sync_restore=True` (e.g. CLI `--once`), waits for `restore_delay_ms` and restores
+    synchronously so a daemon timer is not killed when the process exits.
     Returns `(pasted_ok, paste_ms)`.
     """
     t0 = time.perf_counter()
@@ -135,10 +116,14 @@ def replace_selection(
 
     if settings.paste.restore_clipboard:
         delay_s = settings.paste.restore_delay_ms / 1000.0
-        timer = threading.Timer(delay_s, restore_clipboard, args=(backup,))
-        timer.daemon = True
-        timer.name = "clipboard-restore"
-        timer.start()
+        if sync_restore:
+            time.sleep(delay_s)
+            restore_clipboard(backup)
+        else:
+            timer = threading.Timer(delay_s, restore_clipboard, args=(backup,))
+            timer.daemon = True
+            timer.name = "clipboard-restore"
+            timer.start()
 
     return True, elapsed_ms
 

@@ -1,26 +1,26 @@
 """
 Task 6.3 — First-run setup wizard and "Start with Windows" registry helper.
-1. Explains the free-tier cloud providers and privacy controls (`FastPath`, `excluded_apps`).
-2. Detects existing `PromptCore` keys in Windows Credential Manager (shared with VoicePrompt AI)
-   or allows pasting keys directly with one-click sign-up links.
-3. Runs a quick provider check and optionally enables "Start with Windows".
+Runs API key verification asynchronously without persisting keys prior to Save or leaking sockets.
 """
 
 from __future__ import annotations
 
 import logging
-import sys
 import webbrowser
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Final
 
-from promptcore.llm.openai_compat import OpenAICompatibleBackend
+from promptcore.desktop.dialogs import (
+    IS_WINDOWS,
+    RUN_REG_PATH,
+    is_start_with_windows_enabled as _shared_is_startup_enabled,
+    set_start_with_windows as _shared_set_startup,
+    verify_api_keys_in_background,
+)
 from promptcore.secrets import get as get_secret, list_configured_providers, set_key
 
 logger = logging.getLogger(__name__)
 
-IS_WINDOWS: Final[bool] = sys.platform == "win32"
-RUN_REG_PATH: Final[str] = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_REG_NAME: Final[str] = "TextPromptAI"
 
 PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
@@ -32,46 +32,19 @@ PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
 
 
 def is_start_with_windows_enabled() -> bool:
-    if not IS_WINDOWS:
-        return False
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
-            val, _ = winreg.QueryValueEx(key, APP_REG_NAME)
-            return bool(val)
-    except OSError:
-        return False
+    return _shared_is_startup_enabled(APP_REG_NAME)
 
 
 def set_start_with_windows(enabled: bool, executable_cmd: str | None = None) -> bool:
     """Add or remove TextPrompt AI in `HKCU\\Software\\Microsoft\\CurrentVersion\\Run`."""
-    if not IS_WINDOWS:
-        return False
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
-            if enabled:
-                if executable_cmd:
-                    cmd = executable_cmd
-                elif getattr(sys, "frozen", False):
-                    cmd = f'"{sys.executable}"'
-                else:
-                    cmd = f'"{sys.executable}" -m textprompt.main'
-                winreg.SetValueEx(key, APP_REG_NAME, 0, winreg.REG_SZ, cmd)
-            else:
-                try:
-                    winreg.DeleteValue(key, APP_REG_NAME)
-                except OSError:
-                    pass
-        return True
-    except OSError as exc:
-        logger.warning("Failed to update Windows startup registry key: %s", exc)
-        return False
+    return _shared_set_startup(APP_REG_NAME, "textprompt.main", enabled, executable_cmd=executable_cmd)
 
 
-def run_first_run_wizard_if_needed(force: bool = False, parent_root: Any = None) -> bool:
+def run_first_run_wizard_if_needed(
+    force: bool = False,
+    parent_root: Any = None,
+    on_saved: Callable[[], None] | None = None,
+) -> bool:
     """
     If no API keys are configured in `PromptCore` (or `force=True`), display the
     first-run onboarding wizard. Returns True if at least one key is configured or user chose local-only.
@@ -119,7 +92,9 @@ def run_first_run_wizard_if_needed(force: bool = False, parent_root: Any = None)
         row.pack(fill="x", pady=4)
         lbl = tk.Label(row, text=label_text, width=36, anchor="w")
         lbl.pack(side="left")
-        link_btn = ttk.Button(row, text="Get Free Key ↗", width=15, command=lambda u=url: webbrowser.open(u))
+        from functools import partial
+
+        link_btn = ttk.Button(row, text="Get Free Key ↗", width=15, command=partial(webbrowser.open, url))
         link_btn.pack(side="right")
 
         var = tk.StringVar(value=get_secret(prov_id) or "")
@@ -134,20 +109,8 @@ def run_first_run_wizard_if_needed(force: bool = False, parent_root: Any = None)
         variable=startup_var,
     ).pack(anchor="w", padx=18, pady=(6, 8))
 
-    def _verify_keys() -> None:
-        backend = OpenAICompatibleBackend()
-        results: list[str] = []
-        for prov_id, var in entries.items():
-            val = var.get().strip()
-            if not val:
-                continue
-            set_key(prov_id, val)
-            ok = backend.warmup(prov_id)
-            results.append(f"{prov_id}: {'✓ Verified' if ok else '✗ Failed / Invalid key'}")
-        if not results:
-            messagebox.showwarning("No Keys Entered", "Paste at least one free API key above to verify.", parent=win)
-        else:
-            messagebox.showinfo("Provider Key Check", "\n".join(results), parent=win)
+    btn_bar = tk.Frame(win)
+    btn_bar.pack(fill="x", padx=18, pady=12)
 
     def _save_and_continue() -> None:
         saved_any = False
@@ -156,6 +119,11 @@ def run_first_run_wizard_if_needed(force: bool = False, parent_root: Any = None)
             if val and set_key(prov_id, val):
                 saved_any = True
         set_start_with_windows(startup_var.get())
+        if on_saved is not None:
+            try:
+                on_saved()
+            except Exception as exc:
+                logger.warning("Post-wizard reload callback failed: %s", exc)
         if saved_any:
             messagebox.showinfo(
                 "Setup Complete",
@@ -165,12 +133,49 @@ def run_first_run_wizard_if_needed(force: bool = False, parent_root: Any = None)
             )
         win.destroy()
 
-    btn_bar = tk.Frame(win)
-    btn_bar.pack(fill="x", padx=18, pady=12)
-    ttk.Button(btn_bar, text="Save & Start TextPrompt", command=_save_and_continue).pack(side="right", padx=(8, 0))
-    ttk.Button(btn_bar, text="Verify Keys", command=_verify_keys).pack(side="right", padx=(8, 0))
+    save_btn = ttk.Button(btn_bar, text="Save & Start TextPrompt", command=_save_and_continue)
+    save_btn.pack(side="right", padx=(8, 0))
+
+    verify_btn: Any = None
+
+    def _verify_keys() -> None:
+        keys_snapshot = {prov_id: var.get().strip() for prov_id, var in entries.items()}
+        if not any(keys_snapshot.values()):
+            messagebox.showwarning("No Keys Entered", "Paste at least one free API key above to verify.", parent=win)
+            return
+        if verify_btn is not None:
+            verify_btn.configure(state="disabled", text="Verifying…")
+
+        def _on_done(results: list[str]) -> None:
+            def _update_ui() -> None:
+                if not win.winfo_exists():
+                    return
+                if verify_btn is not None:
+                    verify_btn.configure(state="normal", text="Verify Keys")
+                messagebox.showinfo("Provider Key Check", "\n".join(results), parent=win)
+
+            try:
+                win.after(0, _update_ui)
+            except Exception:
+                pass
+
+        verify_api_keys_in_background(keys_snapshot, _on_done)
+
+    verify_btn = ttk.Button(btn_bar, text="Verify Keys", command=_verify_keys)
+    verify_btn.pack(side="right", padx=(8, 0))
     ttk.Button(btn_bar, text="Use Offline Rules Only", command=win.destroy).pack(side="right")
 
     if owns_root:
         win.mainloop()
     return True
+
+
+__all__ = [
+    "APP_REG_NAME",
+    "IS_WINDOWS",
+    "PROVIDER_SIGNUP_URLS",
+    "RUN_REG_PATH",
+    "is_start_with_windows_enabled",
+    "run_first_run_wizard_if_needed",
+    "set_start_with_windows",
+]

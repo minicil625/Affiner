@@ -45,8 +45,10 @@ class AudioRecorder:
         )
         self._active_frames: list[np.ndarray] = []
         self._total_recorded_samples: int = 0
+        self._popped_any_prefix: bool = False
         self._recording = False
         self._lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._stream: Any = None
         self._stream_healthy = False
 
@@ -64,50 +66,56 @@ class AudioRecorder:
                 self._ring_buffer,
                 maxlen=self._pre_roll_blocks,
             )
-        if device_changed and self._stream is not None:
-            self.reopen_stream()
+        if device_changed:
+            with self._stream_lock:
+                has_stream = self._stream is not None
+            if has_stream:
+                self.reopen_stream()
 
     def ensure_stream(self) -> bool:
         """Open (or reopen after device disconnect) the persistent 16 kHz InputStream (Task 6.1)."""
-        if self._stream is not None and self._stream_healthy:
-            try:
-                if bool(self._stream.active):
-                    return True
-            except Exception:
-                pass
+        with self._stream_lock:
+            if self._stream is not None and self._stream_healthy:
+                try:
+                    if bool(self._stream.active):
+                        return True
+                except Exception:
+                    pass
 
         return self.reopen_stream()
 
     def reopen_stream(self) -> bool:
-        self.close_stream()
-        try:
-            import sounddevice as sd
+        with self._stream_lock:
+            self._close_stream_locked()
+            try:
+                import sounddevice as sd
 
-            dev = None if self.config.device in ("default", "", None) else self.config.device
-            stream = sd.InputStream(
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=FRAME_SAMPLES,
-                device=dev,
-                callback=self._audio_callback,
-            )
-            stream.start()
-            self._stream = stream
-            self._stream_healthy = True
-            logger.debug("Opened sounddevice InputStream (16 kHz mono, blocksize=%d)", FRAME_SAMPLES)
-            return True
-        except Exception as exc:
-            self._stream_healthy = False
-            logger.warning("Could not open microphone stream: %s", exc)
-            if self.on_error:
-                try:
-                    self.on_error("Microphone unavailable — check audio device")
-                except Exception:
-                    pass
-            return False
+                dev = None if self.config.device in ("default", "", None) else self.config.device
+                stream = sd.InputStream(
+                    samplerate=SAMPLE_RATE,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=FRAME_SAMPLES,
+                    device=dev,
+                    callback=self._audio_callback,
+                )
+                stream.start()
+                self._stream = stream
+                self._stream_healthy = True
+                logger.debug("Opened sounddevice InputStream (16 kHz mono, blocksize=%d)", FRAME_SAMPLES)
+                return True
+            except Exception as exc:
+                self._stream_healthy = False
+                logger.warning("Could not open microphone stream: %s", exc)
+                on_error = self.on_error
+        if on_error:
+            try:
+                on_error("Microphone unavailable — check audio device")
+            except Exception:
+                pass
+        return False
 
-    def close_stream(self) -> None:
+    def _close_stream_locked(self) -> None:
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -116,6 +124,10 @@ class AudioRecorder:
                 pass
             self._stream = None
         self._stream_healthy = False
+
+    def close_stream(self) -> None:
+        with self._stream_lock:
+            self._close_stream_locked()
 
     def _audio_callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
         if status:
@@ -165,6 +177,7 @@ class AudioRecorder:
             self._active_frames = list(self._ring_buffer)
             self._ring_buffer.clear()
             self._total_recorded_samples = sum(chunk.size for chunk in self._active_frames)
+            self._popped_any_prefix = False
             self._recording = True
         return True
 
@@ -174,6 +187,7 @@ class AudioRecorder:
             self._recording = False
             self._active_frames.clear()
             self._total_recorded_samples = 0
+            self._popped_any_prefix = False
 
     def peek_active_audio(self) -> np.ndarray:
         """Return a copy of currently accumulated active recording samples for incremental VAD."""
@@ -199,15 +213,19 @@ class AudioRecorder:
             else:
                 prefix = combined[:num_samples]
                 self._active_frames = [combined[num_samples:]]
+            if prefix.size > 0:
+                self._popped_any_prefix = True
             return prefix
 
     def stop(self, apply_post_roll: bool = True) -> np.ndarray:
         """
         Wait `post_roll_ms` (200 ms) so the final syllable isn't clipped, stop recording,
         and return the 1-D `float32` waveform. Clips shorter than `min_seconds` (0.3 s)
-        return an empty array (Task 1.1).
+        return an empty array unless an incremental prefix was already popped for this utterance.
         """
-        if apply_post_roll and self.config.post_roll_ms > 0 and self._stream is not None:
+        with self._stream_lock:
+            has_stream = self._stream is not None
+        if apply_post_roll and self.config.post_roll_ms > 0 and has_stream:
             time.sleep(self.config.post_roll_ms / 1000.0)
 
         with self._lock:
@@ -215,13 +233,15 @@ class AudioRecorder:
             frames = self._active_frames
             self._active_frames = []
             self._total_recorded_samples = 0
+            popped_any = self._popped_any_prefix
+            self._popped_any_prefix = False
 
         if not frames:
             return np.zeros(0, dtype=np.float32)
 
         audio = np.concatenate(frames).astype(np.float32, copy=False)
         min_samples = int(self.config.min_seconds * SAMPLE_RATE)
-        if audio.size < min_samples:
+        if not popped_any and audio.size < min_samples:
             logger.debug(
                 "Discarding short audio clip (%.2fs < %.2fs)",
                 audio.size / SAMPLE_RATE,

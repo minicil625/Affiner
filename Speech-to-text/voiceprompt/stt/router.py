@@ -97,8 +97,10 @@ class STTRouter:
             gem_b.model = new_settings.stt.gemini_model
         loc_b = self.backends.get("local_light")
         if isinstance(loc_b, LocalWhisperBackend):
-            loc_b.model_name = new_settings.stt.resolved_local_model()
-            loc_b.device = new_settings.stt.local_device
+            loc_b.configure(
+                model_name=new_settings.stt.resolved_local_model(),
+                device=new_settings.stt.local_device,
+            )
 
     def prewarm(self, force_local: bool = False) -> None:
         """Pre-warm the primary cloud STT connection on push-to-talk key press (§4.7)."""

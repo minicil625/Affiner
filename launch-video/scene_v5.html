@@ -782,8 +782,9 @@
 
         // Concentric acoustic pulse rings while mic is held (12.25s -> 15.30s)
         [document.getElementById("mic-r1"), document.getElementById("mic-r2")].forEach((ring, idx) => {
-          if (held > 0.15) {
-            const cyc = ((t - 12.25 + idx * 0.55) % 1.1) / 1.1;
+          if (held > 0.15 && t >= 12.25) {
+            const raw = t - 12.25 + idx * 0.55;
+            const cyc = (((raw % 1.1) + 1.1) % 1.1) / 1.1;
             const e = easeOutQuart(cyc);
             ring.style.opacity = ((1 - e) * 0.55 * held).toFixed(3);
             ring.style.transform = `scale(${lerp(0.85, 1.55, e).toFixed(3)})`;
@@ -948,6 +949,13 @@
       document.getElementById("a5-quiet").style.opacity = qP.toFixed(3);
     }
   };
+
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (data && data.type === "renderAt" && typeof data.t === "number" && Number.isFinite(data.t)) {
+      window.renderAt(data.t);
+    }
+  });
 
   window.renderAt(0.0);
 })();

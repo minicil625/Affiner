@@ -1,32 +1,32 @@
 """
 Task 6.3 — First-run setup wizard and "Start with Windows" registry helper for VoicePrompt AI.
-1. Explains the privacy trade-off (Cloud STT + Cloud LLM vs. Local STT + offline rules).
-2. Detects existing `PromptCore` keys in Windows Credential Manager (shared with TextPrompt AI)
-   or opens provider sign-up links.
-3. Validates keys live.
-4. Lets the user choose an STT profile (`stt_cloud`, `stt_cloud_only`, `stt_local_light`, `stt_local_accurate`),
-   test their microphone, and choose a Push-to-Talk key (`ctrl+win`, `right_ctrl`, `mouse_x1`).
-5. Optional "Start with Windows".
+Pre-populates existing profile/PTT settings from `config.yaml`, verifies keys and tests
+microphone asynchronously without blocking the Tkinter UI thread or saving keys prior to Save.
 """
 
 from __future__ import annotations
 
 import logging
-import sys
+import threading
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
 
-from promptcore.llm.openai_compat import OpenAICompatibleBackend
+from promptcore.desktop.dialogs import (
+    IS_WINDOWS,
+    RUN_REG_PATH,
+    is_start_with_windows_enabled as _shared_is_startup_enabled,
+    set_start_with_windows as _shared_set_startup,
+    verify_api_keys_in_background,
+)
 from promptcore.secrets import get as get_secret, list_configured_providers, set_key
-from voiceprompt.config import get_user_config_dir, save_config_field
+from voiceprompt.config import get_user_config_dir, load_app_settings, save_config_field
 
 logger = logging.getLogger(__name__)
 
-IS_WINDOWS: Final[bool] = sys.platform == "win32"
-RUN_REG_PATH: Final[str] = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_REG_NAME: Final[str] = "VoicePromptAI"
 
 PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
@@ -38,49 +38,19 @@ PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
 
 
 def is_start_with_windows_enabled() -> bool:
-    if not IS_WINDOWS:
-        return False
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
-            val, _ = winreg.QueryValueEx(key, APP_REG_NAME)
-            return bool(val)
-    except OSError:
-        return False
+    return _shared_is_startup_enabled(APP_REG_NAME)
 
 
 def set_start_with_windows(enabled: bool, executable_cmd: str | None = None) -> bool:
-    """Add or remove VoicePrompt AI in `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run`."""
-    if not IS_WINDOWS:
-        return False
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
-            if enabled:
-                if executable_cmd:
-                    cmd = executable_cmd
-                elif getattr(sys, "frozen", False):
-                    cmd = f'"{sys.executable}"'
-                else:
-                    cmd = f'"{sys.executable}" -m voiceprompt.main'
-                winreg.SetValueEx(key, APP_REG_NAME, 0, winreg.REG_SZ, cmd)
-            else:
-                try:
-                    winreg.DeleteValue(key, APP_REG_NAME)
-                except OSError:
-                    pass
-        return True
-    except OSError as exc:
-        logger.warning("Failed to update Windows startup registry key: %s", exc)
-        return False
+    """Add or remove VoicePrompt AI in `HKCU\\Software\\Microsoft\\CurrentVersion\\Run`."""
+    return _shared_set_startup(APP_REG_NAME, "voiceprompt.main", enabled, executable_cmd=executable_cmd)
 
 
 def run_first_run_wizard_if_needed(
     force: bool = False,
     parent_root: Any = None,
     config_path: Path | None = None,
+    on_saved: Callable[[], None] | None = None,
 ) -> bool:
     """
     If no API keys are configured in `PromptCore` (or `force=True`), display the
@@ -97,6 +67,7 @@ def run_first_run_wizard_if_needed(
         return False
 
     cfg_file = config_path or (get_user_config_dir() / "config.yaml")
+    current_settings = load_app_settings(cfg_file)
     owns_root = parent_root is None
     win = tk.Tk() if owns_root else tk.Toplevel(parent_root)
     win.title("Welcome to VoicePrompt AI (Cloud Free-Tier Edition)")
@@ -131,7 +102,9 @@ def run_first_run_wizard_if_needed(
         row.pack(fill="x", pady=2)
         lbl = tk.Label(row, text=label_text, width=40, anchor="w")
         lbl.pack(side="left")
-        link_btn = ttk.Button(row, text="Get Free Key ↗", width=15, command=lambda u=url: webbrowser.open(u))
+        from functools import partial
+
+        link_btn = ttk.Button(row, text="Get Free Key ↗", width=15, command=partial(webbrowser.open, url))
         link_btn.pack(side="right")
 
         var = tk.StringVar(value=get_secret(prov_id) or "")
@@ -143,7 +116,7 @@ def run_first_run_wizard_if_needed(
     opts_frame.pack(fill="x", padx=18, pady=(6, 4))
 
     tk.Label(opts_frame, text="Speech-to-Text Profile:", width=22, anchor="w").grid(row=0, column=0, pady=4, sticky="w")
-    profile_var = tk.StringVar(value="stt_cloud")
+    profile_var = tk.StringVar(value=current_settings.stt.profile)
     ttk.Combobox(
         opts_frame,
         textvariable=profile_var,
@@ -153,29 +126,54 @@ def run_first_run_wizard_if_needed(
     ).grid(row=0, column=1, pady=4, sticky="w")
 
     tk.Label(opts_frame, text="Push-to-Talk Key (Hold):", width=22, anchor="w").grid(row=1, column=0, pady=4, sticky="w")
-    ptt_var = tk.StringVar(value="ctrl+win")
+    ptt_choices = ["ctrl+win", "right_ctrl", "mouse_x1"]
+    cur_ptt = current_settings.hotkeys.push_to_talk
+    if cur_ptt not in ptt_choices:
+        ptt_choices.append(cur_ptt)
+    ptt_var = tk.StringVar(value=cur_ptt)
     ttk.Combobox(
         opts_frame,
         textvariable=ptt_var,
-        values=["ctrl+win", "right_ctrl", "mouse_x1"],
+        values=ptt_choices,
         state="readonly",
         width=24,
     ).grid(row=1, column=1, pady=4, sticky="w")
 
     mic_status_var = tk.StringVar(value="Mic not tested yet")
+    mic_btn: Any = None
 
     def _test_mic() -> None:
-        try:
-            import sounddevice as sd
+        mic_status_var.set("Testing mic (0.5s)…")
+        if mic_btn is not None:
+            mic_btn.configure(state="disabled")
 
-            rec = sd.rec(int(0.5 * 16000), samplerate=16000, channels=1, dtype="float32")
-            sd.wait()
-            rms = float(np.sqrt(np.mean(np.square(rec)) + 1e-12))
-            mic_status_var.set(f"✓ Mic OK (RMS={rms:.4f})")
-        except Exception as exc:
-            mic_status_var.set(f"✗ Mic Error: {exc}")
+        def _worker() -> None:
+            try:
+                import sounddevice as sd
 
-    ttk.Button(opts_frame, text="Test Microphone (0.5s)", command=_test_mic).grid(row=0, column=2, padx=(12, 0))
+                rec = sd.rec(int(0.5 * 16000), samplerate=16000, channels=1, dtype="float32")
+                sd.wait()
+                rms = float(np.sqrt(np.mean(np.square(rec)) + 1e-12))
+                msg = f"✓ Mic OK (RMS={rms:.4f})"
+            except Exception as exc:
+                msg = f"✗ Mic Error: {exc}"
+
+            def _finish() -> None:
+                if not win.winfo_exists():
+                    return
+                mic_status_var.set(msg)
+                if mic_btn is not None:
+                    mic_btn.configure(state="normal")
+
+            try:
+                win.after(0, _finish)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name="wizard-mic-test").start()
+
+    mic_btn = ttk.Button(opts_frame, text="Test Microphone (0.5s)", command=_test_mic)
+    mic_btn.grid(row=0, column=2, padx=(12, 0))
     tk.Label(opts_frame, textvariable=mic_status_var, fg="#10b981").grid(row=1, column=2, padx=(12, 0), sticky="w")
 
     startup_var = tk.BooleanVar(value=is_start_with_windows_enabled())
@@ -185,20 +183,8 @@ def run_first_run_wizard_if_needed(
         variable=startup_var,
     ).pack(anchor="w", padx=18, pady=(6, 6))
 
-    def _verify_keys() -> None:
-        backend = OpenAICompatibleBackend()
-        results: list[str] = []
-        for prov_id, var in entries.items():
-            val = var.get().strip()
-            if not val:
-                continue
-            set_key(prov_id, val)
-            ok = backend.warmup(prov_id)
-            results.append(f"{prov_id}: {'✓ Verified' if ok else '✗ Failed / Invalid key'}")
-        if not results:
-            messagebox.showwarning("No Keys Entered", "Paste at least one free API key above to verify.", parent=win)
-        else:
-            messagebox.showinfo("Provider Key Check", "\n".join(results), parent=win)
+    btn_bar = tk.Frame(win)
+    btn_bar.pack(fill="x", padx=18, pady=10)
 
     def _save_and_continue() -> None:
         saved_any = False
@@ -212,6 +198,11 @@ def run_first_run_wizard_if_needed(
             save_config_field(cfg_file, "stt", "allow_cloud_audio", False)
         save_config_field(cfg_file, "hotkeys", "push_to_talk", ptt_var.get())
         set_start_with_windows(startup_var.get())
+        if on_saved is not None:
+            try:
+                on_saved()
+            except Exception as exc:
+                logger.warning("Post-wizard reload callback failed: %s", exc)
         if saved_any:
             messagebox.showinfo(
                 "Setup Complete",
@@ -221,12 +212,48 @@ def run_first_run_wizard_if_needed(
             )
         win.destroy()
 
-    btn_bar = tk.Frame(win)
-    btn_bar.pack(fill="x", padx=18, pady=10)
     ttk.Button(btn_bar, text="Save & Start VoicePrompt", command=_save_and_continue).pack(side="right", padx=(8, 0))
-    ttk.Button(btn_bar, text="Verify Keys", command=_verify_keys).pack(side="right", padx=(8, 0))
+
+    verify_btn: Any = None
+
+    def _verify_keys() -> None:
+        keys_snapshot = {prov_id: var.get().strip() for prov_id, var in entries.items()}
+        if not any(keys_snapshot.values()):
+            messagebox.showwarning("No Keys Entered", "Paste at least one free API key above to verify.", parent=win)
+            return
+        if verify_btn is not None:
+            verify_btn.configure(state="disabled", text="Verifying…")
+
+        def _on_done(results: list[str]) -> None:
+            def _update_ui() -> None:
+                if not win.winfo_exists():
+                    return
+                if verify_btn is not None:
+                    verify_btn.configure(state="normal", text="Verify Keys")
+                messagebox.showinfo("Provider Key Check", "\n".join(results), parent=win)
+
+            try:
+                win.after(0, _update_ui)
+            except Exception:
+                pass
+
+        verify_api_keys_in_background(keys_snapshot, _on_done)
+
+    verify_btn = ttk.Button(btn_bar, text="Verify Keys", command=_verify_keys)
+    verify_btn.pack(side="right", padx=(8, 0))
     ttk.Button(btn_bar, text="Skip / Local Mode", command=win.destroy).pack(side="right")
 
     if owns_root:
         win.mainloop()
     return True
+
+
+__all__ = [
+    "APP_REG_NAME",
+    "IS_WINDOWS",
+    "PROVIDER_SIGNUP_URLS",
+    "RUN_REG_PATH",
+    "is_start_with_windows_enabled",
+    "run_first_run_wizard_if_needed",
+    "set_start_with_windows",
+]
