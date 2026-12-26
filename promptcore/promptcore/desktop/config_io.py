@@ -36,8 +36,9 @@ def get_app_appdata_dir(app_dir_name: str) -> Path:
 
 def get_bundled_resource_dir(project_root: Path) -> Path:
     """Return PyInstaller `_MEIPASS` extraction dir when frozen, or `project_root` in dev."""
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        return Path(getattr(sys, "_MEIPASS")).resolve()
+    meipass = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and meipass:
+        return Path(meipass).resolve()
     return project_root
 
 

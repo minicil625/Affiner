@@ -12,6 +12,7 @@ from collections.abc import Callable
 
 import numpy as np
 
+from promptcore.config import ProviderLimits
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.rate_limiter import RateLimiter
 from voiceprompt.config import AppSettings
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_5XX_COOLDOWN_S: float = 30.0
 DEFAULT_429_COOLDOWN_S: float = 60.0
+# Groq Whisper free-tier limits (separate from Groq LLM's 30 RPM / 14,400 RPD bucket)
+GROQ_STT_LIMITS: ProviderLimits = ProviderLimits(rpm=20, rpd=2000, tpm=60000, tpd=500000)
 
 
 class STTRouter:
@@ -52,10 +55,16 @@ class STTRouter:
     ) -> None:
         self.settings = settings
         self.conn_manager = conn_manager or ConnectionManager()
-        self.rate_limiter = rate_limiter or RateLimiter(
-            limits_by_provider={name: p.limits for name, p in settings.providers.items()},
-            safety_margin=settings.routing.quota_safety_margin,
-        )
+        limits_map = {name: p.limits for name, p in settings.providers.items()}
+        limits_map.setdefault("groq_stt", GROQ_STT_LIMITS)
+        if rate_limiter is not None:
+            self.rate_limiter = rate_limiter
+            self.rate_limiter.update_limits({"groq_stt": GROQ_STT_LIMITS})
+        else:
+            self.rate_limiter = RateLimiter(
+                limits_by_provider=limits_map,
+                safety_margin=settings.routing.quota_safety_margin,
+            )
         self.on_notice = on_notice
 
         if backends is not None:
@@ -89,6 +98,12 @@ class STTRouter:
     def update_settings(self, new_settings: AppSettings) -> None:
         self.settings = new_settings
         self.reset_state()
+        limits_map = {name: p.limits for name, p in new_settings.providers.items()}
+        limits_map.setdefault("groq_stt", GROQ_STT_LIMITS)
+        self.rate_limiter.update_limits(
+            limits_map,
+            safety_margin=new_settings.routing.quota_safety_margin,
+        )
         groq_b = self.backends.get("groq")
         if isinstance(groq_b, GroqWhisperBackend):
             groq_b.model = new_settings.stt.groq_model

@@ -609,5 +609,26 @@ def test_audio_recorder_require_stream_and_ptt_mask_key_on_start(
     assert [e.action for e in events] == ["ptt_start", "ptt_stop"]
 
 
+def test_stt_router_registers_dedicated_groq_stt_limits(tmp_path: Path) -> None:
+    from voiceprompt.stt.router import GROQ_STT_LIMITS
+
+    settings = AppSettings()
+    limiter = RateLimiter(
+        limits_by_provider={name: p.limits for name, p in settings.providers.items()},
+        usage_file=tmp_path / "usage.json",
+    )
+    router = STTRouter(settings=settings, rate_limiter=limiter, backends={})
+    assert router.rate_limiter.limits["groq_stt"] == GROQ_STT_LIMITS
+    assert router.rate_limiter.limits["groq_stt"].rpm == 20
+    assert router.rate_limiter.limits["groq_stt"].rpd == 2000
+
+    new_settings = AppSettings()
+    new_settings.routing.quota_safety_margin = 0.15
+    router.update_settings(new_settings)
+    assert router.rate_limiter.safety_margin == 0.15
+    assert router.rate_limiter.limits["groq_stt"] == GROQ_STT_LIMITS
+
+
+
 
 

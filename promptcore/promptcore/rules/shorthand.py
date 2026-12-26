@@ -241,18 +241,22 @@ def expand_shorthand(
 
     shorthand_map = mapping or DEFAULT_SHORTHAND
 
-    # 1. Handle slash-based abbreviations first (`w/o`, `w/`, `b/c`, `tl;dr`)
+    # 1. Handle slash/punctuation abbreviations first (e.g. `w/o`, `w/`, `b/c`, `tl;dr`, custom `r/w`)
     out = text
-    for special in ("w/o", "w/", "b/c", "tl;dr"):
-        if special in shorthand_map:
-            pattern = re.compile(
-                rf"(?:(?<=^)|(?<=\s))({re.escape(special)})(?=\s|$|[.,;!?])",
-                re.IGNORECASE,
-            )
-            out = pattern.sub(
-                lambda m, rep=shorthand_map[special]: _apply_case(m.group(1), rep),
-                out,
-            )
+    special_keys = sorted(
+        (k for k in shorthand_map if re.search(r"[^A-Za-z0-9']", k)),
+        key=len,
+        reverse=True,
+    )
+    for special in special_keys:
+        pattern = re.compile(
+            rf"(?:(?<=^)|(?<=[\s(\[\"']))({re.escape(special)})(?=\s|$|[.,;!?)\"'])",
+            re.IGNORECASE,
+        )
+        out = pattern.sub(
+            lambda m, rep=shorthand_map[special]: _apply_case(m.group(1), rep),
+            out,
+        )
 
     # 2. Whole-word token expansion (ignoring tokens adjacent to `⟦`, `⟧`, `/`, `.`, `-`, `_`)
     word_pattern = re.compile(r"(?<![A-Za-z0-9_/.@-])\b([A-Za-z0-9']+)\b(?![A-Za-z0-9_/.@-])")

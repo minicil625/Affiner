@@ -6,7 +6,9 @@
     Path to the target application directory (defaults to `../../Text-improvement`).
 #>
 param(
-    [string]$TargetAppDir = (Join-Path (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Definition)) "Text-improvement")
+    [string]$TargetAppDir = (
+        Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Definition))) "Text-improvement"
+    )
 )
 
 $ErrorActionPreference = "Stop"

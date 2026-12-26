@@ -241,3 +241,96 @@ def test_self_correction_on_masked_span_preserves_context_and_placeholder_integr
     assert res.text == "Update the implementation of `RulePipeline` in `pipeline.py`."
     assert verify(res.masked_text, res.spans) is True
     assert res.spans == ["`RulePipeline`", "`pipeline.py`"]
+
+
+def test_cache_respects_local_only_and_extra_signals(tmp_path: Path) -> None:
+    from promptcore.signals import FastPathSignals
+
+    settings = CoreSettings()
+    settings.routing.clean_only.hedge.enabled = False
+    backend = StubEngineBackend(
+        lambda provider, model, **_: LLMResult(
+            text="<output>Send the report to Sarah tomorrow.</output>",
+            provider=provider,
+            model=model,
+        )
+    )
+    engine = PromptEngine(
+        settings=settings,
+        input_type="typed",
+        backend=backend,
+        rate_limiter=RateLimiter(usage_file=tmp_path / "usage.json"),
+    )
+    engine.router._key_getter = lambda _: "test-key"
+
+    raw = "send the report to John wait actually send it to Sarah tomorrow"
+    res_cloud = engine.process(raw, mode="clean_only")
+    assert res_cloud.path == "llm"
+    assert res_cloud.output == "Send the report to Sarah tomorrow."
+
+    # In local_only mode (excluded app), previously cached cloud output must NOT be served
+    res_local = engine.process(raw, mode="clean_only", local_only=True)
+    assert res_local.path == "fast"
+    assert res_local.provider == "local"
+    assert "John" in res_local.output
+
+    # Fast-path cached output must NOT mask a subsequent low-confidence STT extra_signals call
+    fast_raw = "check the server logs"
+    res_fast = engine.process(fast_raw, mode="clean_only")
+    assert res_fast.path == "fast"
+    calls_before = backend.call_count
+    res_low_conf = engine.process(
+        fast_raw,
+        mode="clean_only",
+        extra_signals=FastPathSignals(word_count=4, low_confidence_words=2),
+    )
+    assert res_low_conf.path != "cache"
+    assert backend.call_count > calls_before
+
+
+def test_long_input_chunking_enforces_clean_guard_and_partial_fallback_notice(tmp_path: Path) -> None:
+    settings = CoreSettings()
+    settings.modes.fast_path = False
+    settings.routing.clean_only.hedge.enabled = False
+    settings.routing.clean_only.chain = ["groq.fast"]
+
+    para1 = " ".join(f"alpha{i}" for i in range(95)) + "."
+    para2 = " ".join(f"beta{i}" for i in range(95)) + "."
+    long_text = f"{para1}\n\n{para2}"
+
+    def _chunk_handler(user: str, provider: str, model: str, **_: Any) -> LLMResult:
+        if "alpha1" in user:
+            return LLMResult(text=f"<output>{para1.capitalize()}</output>", provider=provider, model=model)
+        # Chunk 2 returns unrelated hallucinated text (0% overlap) -> must be rejected by check_clean_guard
+        return LLMResult(text="<output>Completely unrelated hallucinated sentence.</output>", provider=provider, model=model)
+
+    backend = StubEngineBackend(_chunk_handler)
+    engine = PromptEngine(
+        settings=settings,
+        input_type="typed",
+        backend=backend,
+        rate_limiter=RateLimiter(usage_file=tmp_path / "usage.json"),
+    )
+    engine.router._key_getter = lambda _: "test-key"
+
+    res = engine.process(long_text, mode="clean_only")
+    assert res.path == "llm"
+    assert res.notice is not None and "Partial fallback" in res.notice
+    assert "Beta0" in res.output
+    assert "hallucinated" not in res.output
+
+
+def test_custom_slash_shorthand_and_extra_secret_redaction() -> None:
+    import promptcore.secrets as secrets_mod
+    from promptcore.rules.pipeline import RulePipeline
+
+    pipeline = RulePipeline(
+        shorthand_map={"r/w": "read/write", "tcp/ip": "TCP/IP"},
+        input_type="typed",
+    )
+    res = pipeline.run("grant r/w access over tcp/ip")
+    assert res.text == "Grant read/write access over TCP/IP."
+
+    scrubbed = secrets_mod.redact_key("keys csk-1234567890abcdef and ghp_1234567890abcdefghij")
+    assert "csk-1234567890abcdef" not in scrubbed
+    assert "ghp_1234567890abcdefghij" not in scrubbed

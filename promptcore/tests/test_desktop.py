@@ -222,3 +222,23 @@ def test_check_providers_script_imports_and_specs_bundle_promptcore_data() -> No
         if spec_file.exists():
             assert 'collect_data_files("promptcore")' in spec_file.read_text(encoding="utf-8")
 
+
+def test_rate_limiter_update_limits_refreshes_quotas_and_preserves_extra_buckets(tmp_path: Path) -> None:
+    limiter = RateLimiter(
+        limits_by_provider={
+            "groq": ProviderLimits(rpm=30, rpd=100, tpm=10000, tpd=100000),
+            "groq_stt": ProviderLimits(rpm=20, rpd=2000, tpm=60000, tpd=500000),
+        },
+        usage_file=tmp_path / "usage.json",
+        safety_margin=0.10,
+    )
+    limiter.update_limits(
+        {"groq": ProviderLimits(rpm=60, rpd=500, tpm=20000, tpd=200000)},
+        safety_margin=0.20,
+    )
+    assert limiter.limits["groq"].rpm == 60
+    assert limiter.limits["groq"].rpd == 500
+    assert limiter.limits["groq_stt"].rpm == 20
+    assert limiter.safety_margin == 0.20
+
+

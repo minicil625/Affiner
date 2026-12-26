@@ -334,6 +334,10 @@ class VoicePromptOrchestrator:
             self.engine.settings = new_settings
             self.engine.router.settings = new_settings
             self.engine.router.reset_state()
+            self.engine.router.rate_limiter.update_limits(
+                {name: p.limits for name, p in new_settings.providers.items()},
+                safety_margin=new_settings.routing.quota_safety_margin,
+            )
 
             self.vocab = Vocabulary.from_file(self.vocab_path)
             self.engine.pipeline.vocab = self.vocab
@@ -802,7 +806,7 @@ class VoicePromptOrchestrator:
                 self._notify_user("No speech detected", color="#f59e0b")
                 return None
 
-            if self.settings.debug_log_text:
+            if self.settings.debug_log_text and not eff_local_only:
                 logger.info("Raw transcript (%d chars): %r", len(combined_stt.text), combined_stt.text)
 
             stt_signals = compute_stt_signals(

@@ -289,6 +289,6 @@ Antigravity
 Zed
 Neovim
 Vim
-KeepassXC
+KeePassXC
 1Password
 Bitwarden

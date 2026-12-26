@@ -50,6 +50,8 @@ _RAW_KEY_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
     re.compile(r"\bsk-or-v1-[A-Za-z0-9]{16,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{16,}\b"),
+    re.compile(r"\bghp_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bcsk-[A-Za-z0-9_-]{12,}\b"),
 )
 
 

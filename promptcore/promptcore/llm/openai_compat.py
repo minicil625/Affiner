@@ -265,6 +265,8 @@ class OpenAICompatibleBackend:
             raise LLMTimeoutError("Cancelled before request dispatch", provider=provider, model=model)
 
         resp = client.post("/chat/completions", json=payload, headers=req_headers, timeout=timeout_s)
+        if cancel_event and cancel_event.is_set():
+            raise LLMTimeoutError("Request cancelled by hedge winner", provider=provider, model=model)
         total_ms = (time.perf_counter() - t0) * 1000.0
         self._raise_for_status(resp, provider, model)
         self.conn_manager.touch(provider)
@@ -364,7 +366,7 @@ class OpenAICompatibleBackend:
                     out_tok = int(event["usage"].get("completion_tokens") or out_tok)
 
                 choices = event.get("choices") or []
-                if not choices:
+                if not choices or not isinstance(choices[0], dict):
                     continue
                 delta = choices[0].get("delta") or {}
                 piece = delta.get("content")

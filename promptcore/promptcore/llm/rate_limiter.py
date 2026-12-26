@@ -68,6 +68,18 @@ class RateLimiter:
         self._daily_cache_mtime_ns: int | None = None
         self._daily_cache_providers: dict[str, dict[str, Any]] = {}
 
+    def update_limits(
+        self,
+        limits_by_provider: dict[str, ProviderLimits],
+        safety_margin: float | None = None,
+    ) -> None:
+        """Refresh per-provider quota limits and safety margin after config/providers hot-reload."""
+        with self._mem_lock:
+            for name, lim in limits_by_provider.items():
+                self.limits[name.strip().lower()] = lim
+            if safety_margin is not None:
+                self.safety_margin = max(0.0, min(0.50, safety_margin))
+
     def _prune_minute_window(self, provider: str, now: float) -> list[tuple[float, int]]:
         events = self._minute_events.get(provider, [])
         cutoff = now - 60.0

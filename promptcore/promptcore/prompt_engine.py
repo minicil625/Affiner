@@ -250,18 +250,23 @@ class PromptEngine:
                 timings={"rules_s": 0.0, "llm_s": 0.0, "total_s": 0.0},
             )
 
-        # 1. Check LRU cache first (§4.13)
-        cached = self.cache.get(mode=active_mode, input_type=self.input_type, text=text)
-        if cached is not None:
-            total_s = time.perf_counter() - t_start
-            return ProcessResult(
-                output=cached,
-                mode=active_mode,
-                path="cache",
-                provider="cache",
-                model="lru",
-                timings={"rules_s": 0.0, "llm_s": 0.0, "total_s": round(total_s, 4)},
-            )
+        # 1. Check privacy gate before consulting LRU cache so offline / excluded-app mode
+        # never serves previously cached cloud LLM outputs, and skip cache when extra_signals
+        # (e.g. STT low confidence) may alter fast-path routing.
+        cloud_allowed = self.settings.privacy.allow_cloud_text and not local_only
+        cache_eligible = cloud_allowed and extra_signals is None
+        if cache_eligible:
+            cached = self.cache.get(mode=active_mode, input_type=self.input_type, text=text)
+            if cached is not None:
+                total_s = time.perf_counter() - t_start
+                return ProcessResult(
+                    output=cached,
+                    mode=active_mode,
+                    path="cache",
+                    provider="cache",
+                    model="lru",
+                    timings={"rules_s": 0.0, "llm_s": 0.0, "total_s": round(total_s, 4)},
+                )
 
         # 2. Run deterministic rule pipeline + optional SymSpell typo_hook
         t_rules0 = time.perf_counter()
@@ -276,7 +281,6 @@ class PromptEngine:
         rules_s = time.perf_counter() - t_rules0
 
         # 3. Check privacy exclusions (`local_only` from excluded_apps or `allow_cloud_text=False`)
-        cloud_allowed = self.settings.privacy.allow_cloud_text and not local_only
         if not cloud_allowed:
             out_text = pipe_res.text
             notice = "Rules only (privacy / local-only mode)" if active_mode != "clean_only" else None
@@ -303,7 +307,7 @@ class PromptEngine:
         else:
             res = self._process_mode3(text, pipe_res, rules_s, t_start)
 
-        if res.path in ("fast", "llm"):
+        if cache_eligible and res.path in ("fast", "llm") and res.notice is None:
             self.cache.put(
                 mode=active_mode,
                 input_type=self.input_type,
@@ -346,10 +350,27 @@ class PromptEngine:
             chunks = split_into_chunks(pipe_res.masked_text)
             last_provider = "-"
             last_model = "-"
+            succeeded_chunks = 0
+            failed_chunks = 0
             chunk_meta_lock = threading.Lock()
 
+            def _check_chunk_guard(cand_masked: str, ref_chunk: str, expected_indices: list[int]) -> bool:
+                if sorted(int(m) for m in PLACEHOLDER_RE.findall(cand_masked)) != sorted(expected_indices):
+                    return False
+                # Re-map chunk placeholders to a local 0..k-1 range so full check_clean_guard runs cleanly
+                local_map = {old: idx for idx, old in enumerate(sorted(set(expected_indices)))}
+                norm_cand = PLACEHOLDER_RE.sub(lambda m: f"⟦{local_map[int(m.group(1))]}⟧", cand_masked)
+                norm_ref = PLACEHOLDER_RE.sub(lambda m: f"⟦{local_map[int(m.group(1))]}⟧", ref_chunk)
+                local_spans = [pipe_res.spans[old] for old in sorted(set(expected_indices))]
+                return check_clean_guard(
+                    norm_cand,
+                    norm_ref,
+                    local_spans,
+                    check_line_structure=True,
+                )
+
             def _run_chunk(chunk_masked: str) -> str:
-                nonlocal last_provider, last_model
+                nonlocal last_provider, last_model, succeeded_chunks, failed_chunks
                 chunk_spans_indices = [int(m) for m in PLACEHOLDER_RE.findall(chunk_masked)]
                 user_msg = build_user_message(chunk_masked, self.input_type, pipe_res.vocab_hints)
                 est_in_tok = max(16, len(chunk_masked) // 4)
@@ -362,23 +383,31 @@ class PromptEngine:
                         max_tokens=max_tok,
                         stop=["</output>"],
                         early_abort_check=is_answering_prefix,
-                        post_guard=lambda r: (
-                            not is_answering_prefix(_strip_output_tags(r.text))
-                            and sorted(int(m) for m in PLACEHOLDER_RE.findall(_strip_output_tags(r.text)))
-                            == sorted(chunk_spans_indices)
+                        post_guard=lambda r: _check_chunk_guard(
+                            _strip_output_tags(r.text),
+                            chunk_masked,
+                            chunk_spans_indices,
                         ),
                     )
                     with chunk_meta_lock:
                         last_provider = llm_res.provider
                         last_model = llm_res.model
+                        succeeded_chunks += 1
                     return _strip_output_tags(llm_res.text)
                 except LLMError:
+                    with chunk_meta_lock:
+                        failed_chunks += 1
                     return chunk_masked
 
             combined_masked = process_chunks_parallel(chunks, _run_chunk)
             llm_s = time.perf_counter() - t_llm0
-            if verify(combined_masked, pipe_res.spans) and last_provider != "-":
+            if verify(combined_masked, pipe_res.spans) and succeeded_chunks > 0:
                 final_text = unmask(combined_masked, pipe_res.spans)
+                partial_notice = (
+                    "Partial fallback: some chunks used local rules"
+                    if failed_chunks > 0
+                    else None
+                )
                 return ProcessResult(
                     output=final_text,
                     mode="clean_only",
@@ -390,6 +419,7 @@ class PromptEngine:
                         "llm_s": round(llm_s, 4),
                         "total_s": round(time.perf_counter() - t_start, 4),
                     },
+                    notice=partial_notice,
                 )
             return ProcessResult(
                 output=pipe_res.text,

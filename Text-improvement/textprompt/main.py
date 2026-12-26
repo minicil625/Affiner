@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Final
 
@@ -126,6 +127,7 @@ class TextPromptOrchestrator:
         )
 
         self._work_queue: queue.Queue[HotkeyEvent] = queue.Queue()
+        self._ui_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hotkey-ui")
         self._busy_lock = threading.Lock()
         self._is_busy = False
         self._stop_event = threading.Event()
@@ -228,6 +230,10 @@ class TextPromptOrchestrator:
             self.engine.settings = new_settings
             self.engine.router.settings = new_settings
             self.engine.router.reset_state()
+            self.engine.router.rate_limiter.update_limits(
+                {name: p.limits for name, p in new_settings.providers.items()},
+                safety_margin=new_settings.routing.quota_safety_margin,
+            )
 
             vocab = Vocabulary.from_file(self.vocab_path)
             shorthand_map = load_shorthand_file(self.shorthand_path)
@@ -252,10 +258,17 @@ class TextPromptOrchestrator:
             self.engine.cache.clear()
             logger.info("Hot-reload complete.")
 
+    def _prewarm_if_allowed(self, target_mode: ModeName, cur_settings: AppSettings) -> None:
+        if not cur_settings.privacy.allow_cloud_text:
+            return
+        _, fg_proc, _ = get_foreground_window_info()
+        if not cur_settings.is_app_excluded(fg_proc):
+            self.engine.prewarm(target_mode)
+
     def _on_hotkey_pressed(self, event: HotkeyEvent) -> None:
-        # Handle instant UI actions without queueing behind a capture worker
+        # Offload UI/disk actions so the Win32 GetMessageW hotkey thread never blocks
         if event.action == "cycle_mode":
-            self.cycle_active_mode()
+            self._ui_executor.submit(self.cycle_active_mode)
             return
         if event.action == "undo_last":
             # Dispatch undo onto worker thread so it never blocks Win32 GetMessageW or races clipboard
@@ -263,13 +276,11 @@ class TextPromptOrchestrator:
             return
 
         target_mode: ModeName = (event.mode or self.active_mode)  # type: ignore[assignment]
-        # Pre-warm primary provider on hotkey press (§4.7, Task 1.1), respecting privacy & excluded_apps
+        # Pre-warm primary provider off the hotkey thread (§4.7, Task 1.1), respecting privacy & excluded_apps
         with self._reload_lock:
             cur_settings = self.settings
         if cur_settings.privacy.allow_cloud_text:
-            _, fg_proc, _ = get_foreground_window_info()
-            if not cur_settings.is_app_excluded(fg_proc):
-                self.engine.prewarm(target_mode)
+            self._ui_executor.submit(self._prewarm_if_allowed, target_mode, cur_settings)
 
         with self._busy_lock:
             if self._is_busy and cur_settings.ui.busy_behavior == "ignore":
@@ -310,7 +321,7 @@ class TextPromptOrchestrator:
             )
             return None
 
-        if settings_snap.debug_log_text:
+        if settings_snap.debug_log_text and not cap.local_only:
             logger.info("Captured text (%d chars): %r", len(cap.text), cap.text)
 
         self.tray.set_state("refining")
@@ -446,6 +457,7 @@ class TextPromptOrchestrator:
             return
         self._stop_event.set()
         self.hotkeys.stop()
+        self._ui_executor.shutdown(wait=False, cancel_futures=True)
         self.watcher.stop()
         self.overlay.stop()
         self.tray.stop()

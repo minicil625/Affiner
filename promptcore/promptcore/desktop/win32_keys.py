@@ -269,14 +269,24 @@ def release_modifiers(wait_for_release: bool = False, timeout_ms: int = 300) -> 
         up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=False))
         up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=True))
 
+    pressed_mods: set[int] = set()
     for vk in MODIFIER_VKS:
         if is_key_pressed(vk):
+            pressed_mods.add(vk)
             up_events.append(_make_key_input(vk, key_up=True))
 
-    for base_vk in (VK_CONTROL, VK_MENU, VK_SHIFT):
-        up_events.append(_make_key_input(base_vk, key_up=True))
+    # Only emit generic base modifier key-up when that modifier family was actually pressed
+    # (prevents an unsolicited VK_MENU key-up from activating the target window's menu bar).
+    for base_vk, family in (
+        (VK_CONTROL, (VK_CONTROL, VK_LCONTROL, VK_RCONTROL)),
+        (VK_MENU, (VK_MENU, VK_LMENU, VK_RMENU)),
+        (VK_SHIFT, (VK_SHIFT, VK_LSHIFT, VK_RSHIFT)),
+    ):
+        if base_vk not in pressed_mods and any(k in pressed_mods for k in family):
+            up_events.append(_make_key_input(base_vk, key_up=True))
 
-    _send_inputs(up_events)
+    if up_events:
+        _send_inputs(up_events)
 
 
 def send_shortcut(shortcut: str) -> None:

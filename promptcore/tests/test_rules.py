@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from promptcore.rules.capitalization import apply_capitalization_and_punctuation
-from promptcore.rules.corrections import has_correction_cue, resolve_corrections
+from promptcore.rules.corrections import resolve_corrections
 from promptcore.rules.fillers import strip_fillers
 from promptcore.rules.pipeline import RulePipeline
 from promptcore.rules.shorthand import expand_shorthand

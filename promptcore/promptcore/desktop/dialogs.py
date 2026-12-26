@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
-from promptcore.secrets import KNOWN_PROVIDERS, get as get_secret, set_key
+from promptcore.secrets import KNOWN_PROVIDERS, delete_key, get as get_secret, set_key
 
 logger = logging.getLogger(__name__)
 
@@ -180,50 +180,73 @@ def prompt_manage_api_keys(
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
 ) -> None:
     """
-    Show a non-blocking dialog allowing the user to set/update a provider's API key
-    in the shared `PromptCore` keyring.
+    Show a non-blocking dialog allowing the user to set, update, or delete a provider's API key
+    in the shared `PromptCore` keyring without blocking the shared `StatusOverlay` Tk loop.
     """
     def _show_on_root(parent_root: Any = None) -> None:
         try:
             import tkinter as tk
-            from tkinter import messagebox, ttk
+            from tkinter import ttk
 
             owns_root = parent_root is None
             win = tk.Tk() if owns_root else tk.Toplevel(parent_root)
             win.title("Manage Free-Tier API Keys (PromptCore)")
-            win.geometry("420x210")
+            win.geometry("440x235")
             win.resizable(False, False)
             win.attributes("-topmost", True)
 
             tk.Label(win, text=f"Provider (shared with {peer_app_name}):").pack(anchor="w", padx=14, pady=6)
             provider_var = tk.StringVar(value="groq")
             combo = ttk.Combobox(win, textvariable=provider_var, values=list(KNOWN_PROVIDERS), state="readonly")
-            combo.pack(fill="x", padx=14, pady=6)
+            combo.pack(fill="x", padx=14, pady=4)
 
             tk.Label(win, text="API Key (stored in Windows Credential Manager):").pack(anchor="w", padx=14, pady=6)
             key_var = tk.StringVar(value=get_secret("groq") or "")
             key_entry = ttk.Entry(win, textvariable=key_var, show="*")
-            key_entry.pack(fill="x", padx=14, pady=6)
+            key_entry.pack(fill="x", padx=14, pady=4)
+
+            status_var = tk.StringVar(value="")
+            status_lbl = tk.Label(win, textvariable=status_var, fg="#10b981", anchor="w")
+            status_lbl.pack(fill="x", padx=14, pady=(2, 0))
 
             def _on_provider_select(_: Any = None) -> None:
                 p = provider_var.get()
                 key_var.set(get_secret(p) or "")
+                status_var.set("")
 
             combo.bind("<<ComboboxSelected>>", _on_provider_select)
 
             def _save() -> None:
                 p = provider_var.get()
                 val = key_var.get().strip()
-                if val and set_key(p, val):
+                if not val:
+                    status_lbl.configure(fg="#f59e0b")
+                    status_var.set("Enter a key above, or click 'Delete Key' to remove it.")
+                    return
+                if set_key(p, val):
                     if on_saved:
                         on_saved(p)
-                    messagebox.showinfo("Saved", f"API key for '{p}' saved to PromptCore keyring.", parent=win)
-                    win.destroy()
+                    status_lbl.configure(fg="#10b981")
+                    status_var.set(f"Saved API key for '{p}' to PromptCore keyring.")
+                    win.after(650, lambda: win.destroy() if win.winfo_exists() else None)
+                else:
+                    status_lbl.configure(fg="#ef4444")
+                    status_var.set(f"Failed to save API key for '{p}'.")
+
+            def _delete() -> None:
+                p = provider_var.get()
+                delete_key(p)
+                key_var.set("")
+                if on_saved:
+                    on_saved(p)
+                status_lbl.configure(fg="#3b82f6")
+                status_var.set(f"Removed API key for '{p}' from PromptCore keyring.")
 
             btn_frame = tk.Frame(win)
-            btn_frame.pack(fill="x", padx=14, pady=12)
+            btn_frame.pack(fill="x", padx=14, pady=10)
+            ttk.Button(btn_frame, text="Delete Key", command=_delete).pack(side="left")
             ttk.Button(btn_frame, text="Save Key", command=_save).pack(side="right", padx=(6, 0))
-            ttk.Button(btn_frame, text="Cancel", command=win.destroy).pack(side="right")
+            ttk.Button(btn_frame, text="Close", command=win.destroy).pack(side="right")
             if owns_root:
                 win.mainloop()
         except Exception as exc:
