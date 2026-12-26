@@ -7,7 +7,6 @@ Uses monkeypatching so tests run deterministically on any OS without modifying t
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -141,21 +140,40 @@ def test_replace_selection_aborts_paste_when_foreground_hwnd_changed(
 
 def test_undo_manager_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     pasted_texts: list[str] = []
+    sent_shortcuts: list[str] = []
+    notices: list[str] = []
     monkeypatch.setattr(injector_mod, "get_foreground_window_info", lambda: (100, "Code.exe", False))
-    monkeypatch.setattr(injector_mod, "backup_clipboard", lambda mode="all": ClipboardBackup())
     monkeypatch.setattr(injector_mod, "write_clipboard_unicode_text", lambda t: pasted_texts.append(t) or True)
     monkeypatch.setattr(injector_mod, "release_modifiers", lambda **_: None)
-    monkeypatch.setattr(injector_mod, "send_shortcut", lambda _: None)
-    monkeypatch.setattr(injector_mod, "get_clipboard_sequence_number", lambda: 1)
+    monkeypatch.setattr(injector_mod, "send_shortcut", lambda s: sent_shortcuts.append(s))
 
     settings = AppSettings()
     settings.paste.restore_clipboard = False
 
+    # 1. GUI editor undo uses native Ctrl+Z and does NOT touch the clipboard
     undo_mgr = UndoManager()
     undo_mgr.record("raw original text", "Cleaned text.", 100, "Code.exe")
     assert undo_mgr.has_undo() is True
 
-    ok = perform_undo(undo_mgr, settings)
+    ok = perform_undo(undo_mgr, settings, on_notice=notices.append)
     assert ok is True
-    assert pasted_texts == ["raw original text"]
+    assert sent_shortcuts == ["ctrl+z"]
+    assert pasted_texts == []
     assert undo_mgr.has_undo() is False
+
+    # 2. Terminal undo copies original text to clipboard instead of appending via Ctrl+Shift+V
+    monkeypatch.setattr(injector_mod, "get_foreground_window_info", lambda: (200, "WindowsTerminal.exe", False))
+    undo_mgr.record("ls -la", "List files.", 200, "WindowsTerminal.exe")
+    ok_term = perform_undo(undo_mgr, settings, on_notice=notices.append)
+    assert ok_term is True
+    assert pasted_texts == ["ls -la"]
+    assert sent_shortcuts == ["ctrl+z"]  # No Ctrl+Shift+V sent!
+    assert any("Terminal undo" in n for n in notices)
+
+    # 3. Foreground HWND == 0 aborts paste/undo safely instead of bypassing guard
+    monkeypatch.setattr(injector_mod, "get_foreground_window_info", lambda: (0, "unknown.exe", False))
+    undo_mgr.record("before zero", "After zero.", 300, "Code.exe")
+    ok_zero = perform_undo(undo_mgr, settings, on_notice=notices.append)
+    assert ok_zero is False
+    assert pasted_texts[-1] == "before zero"
+    assert sent_shortcuts == ["ctrl+z"]

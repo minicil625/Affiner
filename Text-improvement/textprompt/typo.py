@@ -9,11 +9,14 @@ SymSpell typo correction wrapper + non-English language guard (Task 2.3).
 
 from __future__ import annotations
 
+import hashlib
 import importlib.resources
+import json
 import logging
-import pickle
 import re
 import threading
+from collections import defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Final
 
@@ -349,10 +352,11 @@ class TypoEngine:
             self._ready.set()
 
     def _start_loader(self, lazy: bool = True) -> None:
-        if self._symspell is not None or self._loading:
-            return
-        self._loading = True
-        self._ready.clear()
+        with self._lock:
+            if self._symspell is not None or self._loading:
+                return
+            self._loading = True
+            self._ready.clear()
         if lazy:
             t = threading.Thread(target=self._initialize_symspell, daemon=True, name="symspell-loader")
             t.start()
@@ -375,7 +379,7 @@ class TypoEngine:
     def wait_until_ready(self, timeout: float = 5.0) -> bool:
         return self._ready.wait(timeout=timeout)
 
-    def _resolve_dictionary_path(self) -> Path | None:
+    def _resolve_dictionary_path(self, stack: ExitStack) -> Path | None:
         if self.dictionary_path and self.dictionary_path.exists():
             return self.dictionary_path
 
@@ -385,81 +389,123 @@ class TypoEngine:
             return default_data_path
 
         # Fallback: locate frequency_dictionary_en_82_765.txt bundled inside `symspellpy` package
+        # Keep the context open in `stack` so zip/frozen extracted temp files stay alive while reading.
         try:
             ref = importlib.resources.files("symspellpy").joinpath("frequency_dictionary_en_82_765.txt")
-            with importlib.resources.as_file(ref) as bundled_path:
-                if bundled_path.exists():
-                    return Path(bundled_path)
+            bundled_path = stack.enter_context(importlib.resources.as_file(ref))
+            if bundled_path.exists():
+                return Path(bundled_path)
         except Exception:
             pass
 
         return None
 
-    def _cache_signature(self, dict_file: Path | None) -> tuple[Any, ...]:
+    def _resolved_json_cache_path(self) -> Path | None:
+        """Return a `.json` cache path (migrating legacy `.pkl` paths safely away from pickle)."""
+        if not self.pickle_cache_path:
+            return None
+        if self.pickle_cache_path.suffix.lower() == ".pkl":
+            return self.pickle_cache_path.with_suffix(".json")
+        return self.pickle_cache_path
+
+    def _cache_signature(self, dict_file: Path | None) -> list[Any]:
         main_mtime = dict_file.stat().st_mtime_ns if (dict_file and dict_file.exists()) else 0
-        extra_sig: list[tuple[str, int]] = []
+        extra_sig: list[list[Any]] = []
         for ep in self.extra_dictionaries:
             p = Path(ep)
-            extra_sig.append((str(p), p.stat().st_mtime_ns if p.exists() else 0))
-        return ("symspell_v2", str(dict_file or ""), main_mtime, tuple(extra_sig), len(_SEED_ENGLISH_FREQUENCIES))
+            extra_sig.append([str(p), p.stat().st_mtime_ns if p.exists() else 0])
+        seed_digest = hashlib.sha256(
+            json.dumps(sorted(_SEED_ENGLISH_FREQUENCIES.items())).encode("utf-8")
+        ).hexdigest()[:16]
+        return ["symspell_json_v3", str(dict_file or ""), main_mtime, extra_sig, seed_digest]
+
+    @staticmethod
+    def _load_symspell_from_json(cache_path: Path, expected_sig: list[Any]) -> SymSpell | None:
+        """Safely hydrate a SymSpell index from pure JSON data (zero arbitrary code execution)."""
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or raw.get("sig") != expected_sig:
+            return None
+        words = raw.get("words")
+        deletes = raw.get("deletes")
+        max_len = raw.get("max_length")
+        if not isinstance(words, dict) or not isinstance(deletes, dict) or not isinstance(max_len, int):
+            return None
+
+        sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+        sym._words = {str(k): int(v) for k, v in words.items()}
+        del_map: defaultdict[str, list[str]] = defaultdict(list)
+        for k, v in deletes.items():
+            if isinstance(v, list):
+                del_map[str(k)] = [str(item) for item in v]
+        sym._deletes = del_map
+        sym._max_length = max_len
+        return sym
+
+    @staticmethod
+    def _save_symspell_to_json(cache_path: Path, expected_sig: list[Any], sym: SymSpell) -> None:
+        """Atomically persist pure SymSpell dictionary data to JSON."""
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "sig": expected_sig,
+            "max_length": int(sym._max_length),
+            "words": dict(sym._words),
+            "deletes": {k: list(v) for k, v in sym._deletes.items()},
+        }
+        tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        tmp_path.replace(cache_path)
 
     def _initialize_symspell(self) -> None:
         try:
-            with self._lock:
-                if self._symspell is not None:
-                    self._ready.set()
-                    return
+            with ExitStack() as stack:
+                with self._lock:
+                    if self._symspell is not None:
+                        return
 
-                sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
-                loaded_from_pickle = False
-                dict_file = self._resolve_dictionary_path()
-                expected_sig = self._cache_signature(dict_file)
+                    sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+                    loaded_from_cache = False
+                    dict_file = self._resolve_dictionary_path(stack)
+                    expected_sig = self._cache_signature(dict_file)
+                    json_cache_path = self._resolved_json_cache_path()
 
-                if self.pickle_cache_path and self.pickle_cache_path.exists():
-                    try:
-                        with self.pickle_cache_path.open("rb") as pf:
-                            cached_obj = pickle.load(pf)
-                        if (
-                            isinstance(cached_obj, tuple)
-                            and len(cached_obj) == 2
-                            and cached_obj[0] == expected_sig
-                            and isinstance(cached_obj[1], SymSpell)
-                        ):
-                            sym = cached_obj[1]
-                            loaded_from_pickle = True
-                    except Exception as exc:
-                        logger.warning("Failed to load SymSpell pickle cache (%s), rebuilding.", exc)
-
-                if not loaded_from_pickle:
-                    if dict_file and dict_file.exists():
-                        sym.load_dictionary(str(dict_file), term_index=0, count_index=1, encoding="utf-8")
-
-                    for extra_path_str in self.extra_dictionaries:
-                        extra_path = Path(extra_path_str)
-                        if extra_path.exists():
-                            try:
-                                sym.load_dictionary(str(extra_path), term_index=0, count_index=1, encoding="utf-8")
-                            except Exception as exc:
-                                logger.warning("Could not load extra dictionary %s: %s", extra_path, exc)
-
-                    # Always seed core English words so the engine is 100% functional even without external files
-                    for word, freq in _SEED_ENGLISH_FREQUENCIES.items():
-                        sym.create_dictionary_entry(word, freq)
-
-                    if self.pickle_cache_path:
+                    if json_cache_path and json_cache_path.exists():
                         try:
-                            self.pickle_cache_path.parent.mkdir(parents=True, exist_ok=True)
-                            with self.pickle_cache_path.open("wb") as pf:
-                                pickle.dump((expected_sig, sym), pf, protocol=pickle.HIGHEST_PROTOCOL)
+                            loaded = self._load_symspell_from_json(json_cache_path, expected_sig)
+                            if loaded is not None:
+                                sym = loaded
+                                loaded_from_cache = True
                         except Exception as exc:
-                            logger.debug("Could not write SymSpell pickle cache: %s", exc)
+                            logger.warning("Failed to load SymSpell JSON cache (%s), rebuilding.", exc)
 
-                # Boost all vocabulary terms and shorthand keys so they are never treated as typos
-                self._boost_protected_words(sym)
-                self._symspell = sym
-                self._ready.set()
+                    if not loaded_from_cache:
+                        if dict_file and dict_file.exists():
+                            sym.load_dictionary(str(dict_file), term_index=0, count_index=1, encoding="utf-8")
+
+                        for extra_path_str in self.extra_dictionaries:
+                            extra_path = Path(extra_path_str)
+                            if extra_path.exists():
+                                try:
+                                    sym.load_dictionary(str(extra_path), term_index=0, count_index=1, encoding="utf-8")
+                                except Exception as exc:
+                                    logger.warning("Could not load extra dictionary %s: %s", extra_path, exc)
+
+                        # Always seed core English words so the engine is 100% functional even without external files
+                        for word, freq in _SEED_ENGLISH_FREQUENCIES.items():
+                            sym.create_dictionary_entry(word, freq)
+
+                        if json_cache_path:
+                            try:
+                                self._save_symspell_to_json(json_cache_path, expected_sig, sym)
+                            except Exception as exc:
+                                logger.debug("Could not write SymSpell JSON cache: %s", exc)
+
+                    # Boost all vocabulary terms and shorthand keys so they are never treated as typos
+                    self._boost_protected_words(sym)
+                    self._symspell = sym
         finally:
-            self._loading = False
+            with self._lock:
+                self._loading = False
+            self._ready.set()
 
     def _boost_protected_words(self, sym: SymSpell) -> None:
         for word in self.vocab.known_words:
@@ -472,20 +518,25 @@ class TypoEngine:
 
     def refresh_vocabulary(self, vocab: Vocabulary, shorthand_keys: set[str] | None = None) -> None:
         """Called on hot-reload of `vocabulary.txt` or `shorthand.txt` (Task 4.5)."""
-        self.vocab = vocab
-        if shorthand_keys is not None:
-            self.shorthand_keys = {k.lower() for k in shorthand_keys}
-        if self._symspell is not None:
-            self._boost_protected_words(self._symspell)
-        elif self.enabled:
+        need_start = False
+        with self._lock:
+            self.vocab = vocab
+            if shorthand_keys is not None:
+                self.shorthand_keys = {k.lower() for k in shorthand_keys}
+            if self._symspell is not None:
+                self._boost_protected_words(self._symspell)
+            elif self.enabled:
+                need_start = True
+        if need_start:
             self._start_loader(lazy=True)
 
-    def _is_known_word(self, low_word: str) -> bool:
+    def _is_known_word(self, low_word: str, sym: SymSpell | None = None) -> bool:
         if low_word in self.vocab.known_words or low_word in self.shorthand_keys:
             return True
         if low_word in _SEED_ENGLISH_FREQUENCIES:
             return True
-        if self._symspell and low_word in self._symspell.words:
+        active_sym = sym if sym is not None else self._symspell
+        if active_sym and low_word in active_sym.words:
             return True
         return False
 
@@ -512,10 +563,15 @@ class TypoEngine:
         if not matches:
             return masked_text, FastPathSignals(word_count=0)
 
-        if self._symspell is None:
+        with self._lock:
+            sym = self._symspell
+
+        if sym is None:
             # Cold-start fallback while background dictionary loader is still running:
-            # apply deterministic common transposition fixes without blocking the user.
+            # apply deterministic common transposition fixes and mark unknown words as unresolved
+            # so non-English prompts or rare typos safely escalate to LLM instead of fast-pathing.
             pieces_fast: list[str] = []
+            unresolved_cold = 0
             last_i = 0
             for m in matches:
                 s, e = m.span(1)
@@ -523,12 +579,18 @@ class TypoEngine:
                 pieces_fast.append(masked_text[last_i:s])
                 last_i = e
                 low = tok.lower()
-                if len(tok) > 2 and not any(c.isupper() for c in tok[1:]) and low in _EXACT_COMMON_TYPOS:
-                    pieces_fast.append(_match_case(tok, _EXACT_COMMON_TYPOS[low]))
-                else:
-                    pieces_fast.append(tok)
+                if len(tok) > 2 and not any(c.isupper() for c in tok[1:]):
+                    if low in _EXACT_COMMON_TYPOS:
+                        pieces_fast.append(_match_case(tok, _EXACT_COMMON_TYPOS[low]))
+                        continue
+                    if not self._is_known_word(low, sym=None):
+                        unresolved_cold += 1
+                pieces_fast.append(tok)
             pieces_fast.append(masked_text[last_i:])
-            return "".join(pieces_fast), FastPathSignals(word_count=len(matches))
+            return "".join(pieces_fast), FastPathSignals(
+                word_count=len(matches),
+                unresolved_typos=unresolved_cold,
+            )
 
         # Evaluate tokens for the non-English language guard (> 40% unknown ratio)
         # Note: words that are within edit distance <= 2 of a known English word (or in _EXACT_COMMON_TYPOS)
@@ -543,9 +605,9 @@ class TypoEngine:
                 continue
             candidate_tokens.append(m)
             low = tok.lower()
-            if self._is_known_word(low) or low in _EXACT_COMMON_TYPOS:
+            if self._is_known_word(low, sym=sym) or low in _EXACT_COMMON_TYPOS:
                 continue
-            suggestions = self._symspell.lookup(low, Verbosity.TOP, max_edit_distance=2)
+            suggestions = sym.lookup(low, Verbosity.TOP, max_edit_distance=2)
             if not suggestions or suggestions[0].count < HIGH_FREQ_THRESHOLD:
                 truly_foreign_count += 1
 
@@ -575,7 +637,7 @@ class TypoEngine:
                 continue
 
             low = tok.lower()
-            if self._is_known_word(low):
+            if self._is_known_word(low, sym=sym):
                 pieces.append(tok)
                 continue
 
@@ -585,7 +647,7 @@ class TypoEngine:
                 continue
 
             max_dist = 1 if len(low) <= 5 else 2
-            suggestions = self._symspell.lookup(low, Verbosity.TOP, max_edit_distance=max_dist)
+            suggestions = sym.lookup(low, Verbosity.TOP, max_edit_distance=max_dist)
             if suggestions and suggestions[0].distance <= max_dist and suggestions[0].count >= HIGH_FREQ_THRESHOLD:
                 pieces.append(_match_case(tok, suggestions[0].term))
             else:

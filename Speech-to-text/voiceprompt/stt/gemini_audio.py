@@ -30,7 +30,7 @@ from voiceprompt.stt.base import (
     SingleCallResult,
     TranscriptResult,
 )
-from voiceprompt.vad import SAMPLE_RATE, encode_flac
+from voiceprompt.vad import SAMPLE_RATE, detect_audio_format, encode_flac
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,7 @@ class GeminiAudioBackend:
         try:
             resp = self._client.post(
                 f"/models/{self.model}:generateContent",
-                params={"key": api_key},
+                headers={"x-goog-api-key": api_key},
                 json=payload,
                 timeout=timeout_s or self.timeout_s,
             )
@@ -147,25 +147,26 @@ class GeminiAudioBackend:
         Transcribe `audio` verbatim in English using Gemini `generateContent` (Task 1.2).
         """
         if isinstance(audio, bytes):
-            flac_bytes = audio
+            audio_bytes = audio
             audio_seconds = 0.0
         else:
             arr = np.asarray(audio, dtype=np.float32).reshape(-1)
             audio_seconds = float(arr.size / max(1, sample_rate))
-            flac_bytes = encode_flac(arr, sample_rate=sample_rate)
+            audio_bytes = encode_flac(arr, sample_rate=sample_rate)
 
-        b64_audio = base64.b64encode(flac_bytes).decode("ascii")
+        _, mime_type = detect_audio_format(audio_bytes)
+        b64_audio = base64.b64encode(audio_bytes).decode("ascii")
         instruction = (
             "Transcribe this audio verbatim in English. Output ONLY the raw spoken transcript "
             "with no commentary, no markdown, and no quotation marks. If there is no speech, output an empty string."
         )
         if vocab_prompt.strip():
-            instruction += f"\nPreferred technical vocabulary spelling: {vocab_prompt.strip()[:800]}"
+            instruction += f"\n<vocabulary_context>{vocab_prompt.strip()[:800]}</vocabulary_context>"
 
         gen_config: dict[str, Any] = {
             "temperature": 0.0,
             "topP": 1.0,
-            "maxOutputTokens": 512,
+            "maxOutputTokens": 1024,
         }
         if "2.5" in self.model:
             gen_config["thinkingConfig"] = {"thinkingBudget": 0}
@@ -175,7 +176,7 @@ class GeminiAudioBackend:
                 {
                     "role": "user",
                     "parts": [
-                        {"inlineData": {"mimeType": "audio/flac", "data": b64_audio}},
+                        {"inlineData": {"mimeType": mime_type, "data": b64_audio}},
                         {"text": instruction},
                     ],
                 }
@@ -210,12 +211,13 @@ class GeminiAudioBackend:
         and a JSON response schema `{transcript, output}`.
         """
         if isinstance(audio, bytes):
-            flac_bytes = audio
+            audio_bytes = audio
         else:
             arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-            flac_bytes = encode_flac(arr, sample_rate=sample_rate)
+            audio_bytes = encode_flac(arr, sample_rate=sample_rate)
 
-        b64_audio = base64.b64encode(flac_bytes).decode("ascii")
+        _, mime_type = detect_audio_format(audio_bytes)
+        b64_audio = base64.b64encode(audio_bytes).decode("ascii")
         sys_prompt = build_system_prompt(mode, "transcript")
         vocab_line = f"\n<vocabulary>{', '.join(vocab_terms[:30])}</vocabulary>" if vocab_terms else ""
 
@@ -229,7 +231,7 @@ class GeminiAudioBackend:
         gen_config: dict[str, Any] = {
             "temperature": 0.0,
             "topP": 1.0,
-            "maxOutputTokens": 600,
+            "maxOutputTokens": 1280,
             "responseMimeType": "application/json",
             "responseSchema": {
                 "type": "OBJECT",
@@ -249,7 +251,7 @@ class GeminiAudioBackend:
                 {
                     "role": "user",
                     "parts": [
-                        {"inlineData": {"mimeType": "audio/flac", "data": b64_audio}},
+                        {"inlineData": {"mimeType": mime_type, "data": b64_audio}},
                         {"text": user_instruction},
                     ],
                 }

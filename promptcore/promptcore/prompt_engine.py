@@ -206,7 +206,9 @@ class PromptEngine:
         self.cache = PromptCache(capacity=256)
 
     def warmup(self) -> dict[str, bool]:
-        """Warm connections for all enabled providers (`GET /models`)."""
+        """Warm connections for all enabled providers (`GET /models`), respecting `allow_cloud_text`."""
+        if not self.settings.privacy.allow_cloud_text:
+            return {}
         results: dict[str, bool] = {}
         for name, cfg in self.settings.providers.items():
             if cfg.enabled:
@@ -216,8 +218,10 @@ class PromptEngine:
     def prewarm(self, mode: ModeName | None = None) -> None:
         """
         Called on hotkey press / push-to-talk press (§4.7):
-        prewarms the top candidate provider for `mode` if idle > 4 minutes.
+        prewarms the top candidate provider for `mode` if idle > 4 minutes and cloud text is allowed.
         """
+        if not self.settings.privacy.allow_cloud_text:
+            return
         target_mode = mode or self.settings.modes.default
         candidates = self.router.get_candidates(target_mode)
         if candidates:

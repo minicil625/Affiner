@@ -61,10 +61,15 @@ foreach ($p in $Providers) {
         $promptMsg = "  - $($p.Name) ($($p.Url)) [Paste key or Enter to skip]"
     }
 
-    $inputKey = Read-Host $promptMsg
-    if (-not [string]::IsNullOrWhiteSpace($inputKey)) {
-        $escapedKey = $inputKey.Trim().Replace("'", "''")
-        uv run python -c "from promptcore.secrets import set_key; ok = set_key('$id', '$escapedKey'); print('    Saved to keyring.' if ok else '    Failed to save.')"
+    $secureKey = Read-Host $promptMsg -AsSecureString
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+    try {
+        $plainKey = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+    } finally {
+        [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($plainKey)) {
+        $plainKey.Trim() | uv run python -c "import sys; from promptcore.secrets import set_key; ok = set_key(sys.argv[1], sys.stdin.read().strip()); print('    Saved to keyring.' if ok else '    Failed to save.')" $id
     }
 }
 

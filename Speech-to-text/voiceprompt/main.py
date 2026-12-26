@@ -18,17 +18,27 @@ import queue
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 
-from promptcore.prompt_engine import ProcessResult, PromptEngine, check_clean_guard
+from promptcore.prompt_engine import (
+    ProcessResult,
+    PromptEngine,
+    _strip_output_tags,
+    check_clean_guard,
+    is_answering_prefix,
+)
 from promptcore.prompts.builder import ModeName
 from promptcore.prompts.schemas import (
+    CleanImproved,
     StructuredPrompt,
     extract_json_object,
+    render_mode2_output,
     render_mode3_output,
 )
 from promptcore.secrets import clear_cache as clear_secret_cache
@@ -55,6 +65,7 @@ from voiceprompt.stt import (
     compute_stt_signals,
 )
 from voiceprompt.stt.gemini_audio import GeminiAudioBackend
+from voiceprompt.stt.guards import apply_stt_guards
 from voiceprompt.tray_app import TrayApp
 from voiceprompt.vad import SAMPLE_RATE, VADProcessor
 from voiceprompt.wizard import run_first_run_wizard_if_needed
@@ -149,6 +160,22 @@ class SingleInstanceLock:
             self._handle = None
 
 
+@dataclass(frozen=True)
+class UtteranceJob:
+    """Immutable work item isolating target-window privacy and incremental STT per utterance."""
+
+    kind: Literal["utterance", "rerun"]
+    audio: np.ndarray | None
+    mode: ModeName
+    target_hwnd: int
+    target_proc_name: str
+    target_local_only: bool
+    prior_segments: tuple[TranscriptResult, ...] = ()
+    inc_thread: threading.Thread | None = None
+    inc_results: list[TranscriptResult] = field(default_factory=list)
+    inc_lock: threading.Lock | None = None
+
+
 class VoicePromptOrchestrator:
     """
     Coordinates Push-to-Talk / Toggle recording, Silero VAD, incremental & final STT,
@@ -193,21 +220,23 @@ class VoicePromptOrchestrator:
             on_notice=self._notify_user,
         )
 
-        # Active recording session state
+        # Active recording session state (snapshotted into UtteranceJob on stop)
         self._session_lock = threading.Lock()
         self._target_hwnd: int = 0
         self._target_proc_name: str = "unknown.exe"
         self._target_requires_admin: bool = False
         self._target_local_only: bool = False
         self._session_mode: ModeName = self.active_mode
-        self._incremental_results: list[TranscriptResult] = []
-        self._incremental_stop = threading.Event()
-        self._incremental_thread: threading.Thread | None = None
+        self._session_inc_results: list[TranscriptResult] = []
+        self._session_inc_lock: threading.Lock = threading.Lock()
+        self._session_inc_stop: threading.Event = threading.Event()
+        self._session_inc_thread: threading.Thread | None = None
 
         # Last transcript for Ctrl+Alt+Shift+R (Re-run last without calling STT)
         self._last_transcript: TranscriptResult | None = None
 
-        self._work_queue: queue.Queue[tuple[str, np.ndarray | None, ModeName, list[TranscriptResult]]] = queue.Queue()
+        self._work_queue: queue.Queue[UtteranceJob] = queue.Queue()
+        self._ptt_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ptt-ctrl")
         self._busy_lock = threading.Lock()
         self._is_busy = False
         self._stop_event = threading.Event()
@@ -358,13 +387,21 @@ class VoicePromptOrchestrator:
     def _vocab_prompt_list(self) -> list[str]:
         return list(dict.fromkeys(self.vocab.canonical_map.values()))
 
-    def _incremental_stt_worker(self) -> None:
+    def _incremental_stt_worker(
+        self,
+        stop_event: threading.Event,
+        results: list[TranscriptResult],
+        results_lock: threading.Lock,
+        force_local: bool,
+    ) -> None:
         """
         Task 1.4 — While recording is active, watch VAD every 250 ms.
         When >= 15 s of speech followed by a pause >= 500 ms is found, pop that audio prefix
         and transcribe it immediately in the background, passing the last ~30 words as context.
+        Uses session-local `stop_event`, `results`, `results_lock`, and `force_local` so
+        concurrent or subsequent recording sessions can never cross-contaminate.
         """
-        while not self._incremental_stop.wait(timeout=0.25):
+        while not stop_event.wait(timeout=0.25):
             if not self.recorder.is_recording or not self.settings.stt.incremental:
                 continue
             current_buf = self.recorder.peek_active_audio()
@@ -382,17 +419,19 @@ class VoicePromptOrchestrator:
             if trimmed.size == 0:
                 continue
 
-            prev_tail = self._incremental_results[-1].text if self._incremental_results else ""
+            with results_lock:
+                prev_tail = results[-1].text if results else ""
             v_prompt = build_vocab_prompt(self._vocab_prompt_list(), context_tail=prev_tail)
             try:
                 res = self.stt_router.transcribe(
                     trimmed,
                     vocab_prompt=v_prompt,
-                    force_local=self._target_local_only,
+                    force_local=force_local,
                     sample_rate=SAMPLE_RATE,
                 )
                 if res.text.strip():
-                    self._incremental_results.append(res)
+                    with results_lock:
+                        results.append(res)
                     logger.debug("Incremental STT segment transcribed (%d chars)", len(res.text))
             except Exception as exc:
                 logger.debug("Incremental STT segment skipped: %s", exc)
@@ -414,97 +453,135 @@ class VoicePromptOrchestrator:
         with self._session_lock:
             if self.recorder.is_recording:
                 return
+            local_only = self.settings.is_app_excluded(proc_name)
+            session_mode: ModeName = (mode_override or self.active_mode)  # type: ignore[assignment]
             self._target_hwnd = hwnd
             self._target_proc_name = proc_name
             self._target_requires_admin = requires_admin
-            self._target_local_only = self.settings.is_app_excluded(proc_name)
-            self._session_mode = (mode_override or self.active_mode)  # type: ignore[assignment]
-            self._incremental_results = []
+            self._target_local_only = local_only
+            self._session_mode = session_mode
+
+            session_results: list[TranscriptResult] = []
+            session_lock = threading.Lock()
+            session_stop = threading.Event()
+            self._session_inc_results = session_results
+            self._session_inc_lock = session_lock
+            self._session_inc_stop = session_stop
+            self._session_inc_thread = None
 
             # Pre-warm STT and LLM connections on PTT key down (§3 Speed #2, §4.7)
-            self.stt_router.prewarm(force_local=self._target_local_only)
-            if not self._target_local_only:
-                self.engine.prewarm(self._session_mode)
+            self.stt_router.prewarm(force_local=local_only)
+            if not local_only and self.settings.privacy.allow_cloud_text:
+                self.engine.prewarm(session_mode)
 
             self.recorder.start()
             self.tray.set_state("recording")
             self.sounds.play_record_start()
-            self.overlay.show_recording(f"Listening ({MODE_LABELS[self._session_mode]})")
+            self.overlay.show_recording(f"Listening ({MODE_LABELS[session_mode]})")
 
             if self.settings.stt.incremental:
-                self._incremental_stop.clear()
-                self._incremental_thread = threading.Thread(
+                inc_thread = threading.Thread(
                     target=self._incremental_stt_worker,
+                    args=(session_stop, session_results, session_lock, local_only),
                     daemon=True,
                     name="incremental-stt",
                 )
-                self._incremental_thread.start()
+                self._session_inc_thread = inc_thread
+                inc_thread.start()
 
     def stop_recording_session(self, cancel: bool = False) -> None:
-        """Stop capturing microphone audio and enqueue utterance processing (Task 1.6)."""
+        """Stop capturing microphone audio and enqueue an immutable `UtteranceJob` (Task 1.6)."""
         with self._session_lock:
             if not self.recorder.is_recording:
                 return
-            self._incremental_stop.set()
-            inc_thread = self._incremental_thread
-            self._incremental_thread = None
+            self._session_inc_stop.set()
+            inc_thread = self._session_inc_thread
+            inc_results = self._session_inc_results
+            inc_lock = self._session_inc_lock
+            self._session_inc_thread = None
+            self._session_inc_results = []
+            self._session_inc_lock = threading.Lock()
+            self._session_inc_stop = threading.Event()
 
             if cancel:
                 self.recorder.cancel()
-                self.overlay.hide()
+                self.overlay.hide_progress()
                 self._update_tray_idle_badge()
                 return
 
             audio = self.recorder.stop(apply_post_roll=True)
-            mode = self._session_mode
-            inc_Snapshot = list(self._incremental_results)
-            self._incremental_results = []
-
-        if inc_thread is not None and inc_thread.is_alive():
-            inc_thread.join(timeout=0.5)
+            job = UtteranceJob(
+                kind="utterance",
+                audio=audio,
+                mode=self._session_mode,
+                target_hwnd=self._target_hwnd,
+                target_proc_name=self._target_proc_name,
+                target_local_only=self._target_local_only,
+                inc_thread=inc_thread,
+                inc_results=inc_results,
+                inc_lock=inc_lock,
+            )
 
         self.sounds.play_record_stop()
-        self.overlay.hide()
-        self._work_queue.put(("utterance", audio, mode, inc_Snapshot))
+        self.overlay.hide_progress()
+        self._work_queue.put(job)
 
     def trigger_rerun_last(self) -> None:
         """Task 3.4 — Re-run the last transcript in the active mode without calling STT again."""
-        if self._last_transcript is None or not self._last_transcript.text.strip():
+        with self._busy_lock:
+            if self._is_busy and self.settings.ui.busy_behavior == "ignore":
+                self.overlay.show_toast("Busy processing…", duration_ms=700, color="#f59e0b")
+                return
+        last_tr = self._last_transcript
+        if last_tr is None or not last_tr.text.strip():
             self._notify_user("No previous transcript to re-run", color="#f59e0b")
             return
         hwnd, proc_name, requires_admin = get_foreground_window_info()
         if requires_admin:
             self._notify_user("Run VoicePrompt as admin to use in this window", color="#ef4444")
             return
-        self._target_hwnd = hwnd
-        self._target_proc_name = proc_name
-        self._target_local_only = self.settings.is_app_excluded(proc_name)
-        self._work_queue.put(("rerun", None, self.active_mode, [self._last_transcript]))
+        job = UtteranceJob(
+            kind="rerun",
+            audio=None,
+            mode=self.active_mode,
+            target_hwnd=hwnd,
+            target_proc_name=proc_name,
+            target_local_only=self.settings.is_app_excluded(proc_name),
+            prior_segments=(last_tr,),
+        )
+        self._work_queue.put(job)
 
     def _on_hotkey_event(self, event: HotkeyEvent) -> None:
+        """
+        Dispatch hotkey callbacks without blocking Windows' `WH_KEYBOARD_LL` hook thread
+        (keeps hook return time < 1 ms so Windows never unhooks Push-to-Talk).
+        """
         if event.action in ("mode_1", "mode_2", "mode_3") and event.mode:
-            self.set_active_mode(event.mode)
+            self._ptt_executor.submit(self.set_active_mode, event.mode)
             return
         if event.action == "cycle_mode":
-            self.cycle_active_mode()
+            self._ptt_executor.submit(self.cycle_active_mode)
             return
         if event.action == "rerun_last":
-            self.trigger_rerun_last()
+            self._ptt_executor.submit(self.trigger_rerun_last)
             return
         if event.action == "ptt_start":
-            self.start_recording_session(mode_override=event.mode)
+            self._ptt_executor.submit(self.start_recording_session, event.mode)
             return
         if event.action == "ptt_stop":
-            self.stop_recording_session(cancel=False)
+            self._ptt_executor.submit(self.stop_recording_session, False)
             return
         if event.action == "ptt_cancel":
-            self.stop_recording_session(cancel=True)
+            self._ptt_executor.submit(self.stop_recording_session, True)
             return
         if event.action == "toggle":
-            if self.recorder.is_recording:
-                self.stop_recording_session(cancel=False)
-            else:
-                self.start_recording_session(mode_override=event.mode)
+            def _toggle() -> None:
+                if self.recorder.is_recording:
+                    self.stop_recording_session(cancel=False)
+                else:
+                    self.start_recording_session(mode_override=event.mode)
+
+            self._ptt_executor.submit(_toggle)
 
     def _try_single_call_gemini(
         self,
@@ -516,10 +593,17 @@ class VoicePromptOrchestrator:
         Validates the output with `promptcore` guards against the returned transcript;
         returns `None` on any guard or network failure so the caller falls back to the standard 2-step pipeline.
         """
-        gem_backend = self.stt_router.backends.get("gemini")
-        if not isinstance(gem_backend, GeminiAudioBackend) or not gem_backend.healthy():
+        if self.settings.stt.profile not in ("stt_cloud", "stt_cloud_only"):
             return None
         if self.settings.privacy.exclude_training_providers:
+            return None
+        if not self.stt_router.is_provider_available("gemini"):
+            return None
+        if not self.engine.router.rate_limiter.has_capacity("gemini", estimated_tokens=200):
+            return None
+
+        gem_backend = self.stt_router.backends.get("gemini")
+        if not isinstance(gem_backend, GeminiAudioBackend):
             return None
 
         try:
@@ -536,17 +620,36 @@ class VoicePromptOrchestrator:
                 output_tokens=sc_res.output_tokens,
                 headers=sc_res.headers,
             )
-            if not sc_res.transcript.strip() or not sc_res.output.strip():
+            tr = apply_stt_guards(
+                TranscriptResult(
+                    text=sc_res.transcript,
+                    backend="gemini",
+                    model=sc_res.model,
+                    ms=sc_res.ms,
+                    audio_seconds=float(trimmed_audio.size / SAMPLE_RATE),
+                )
+            )
+            if not tr.text.strip() or not sc_res.output.strip():
                 return None
 
-            # Run promptcore guards on unmasked single-call output against transcript
-            pipe_res = self.engine.pipeline.run(sc_res.transcript, input_type="transcript")
+            # Run promptcore guards on unmasked single-call output against guarded transcript
+            pipe_res = self.engine.pipeline.run(tr.text, input_type="transcript")
             final_output = sc_res.output
             if mode == "clean_only":
+                final_output = _strip_output_tags(final_output)
                 if not check_clean_guard(final_output, pipe_res.text, []):
                     return None
                 if any(span not in final_output for span in pipe_res.spans):
                     return None
+            elif mode == "clean_plus_improved":
+                parsed_m2 = CleanImproved.model_validate(extract_json_object(final_output))
+                enh_words = len(parsed_m2.enhanced.split())
+                if enh_words == 0 or enh_words > 150 or is_answering_prefix(parsed_m2.enhanced):
+                    return None
+                clean_part = parsed_m2.clean.strip() or pipe_res.text
+                if any(span not in clean_part for span in pipe_res.spans):
+                    return None
+                final_output = render_mode2_output(clean_part, parsed_m2.enhanced)
             elif mode == "structured_json":
                 parsed_obj = extract_json_object(final_output)
                 validated = StructuredPrompt.model_validate(parsed_obj)
@@ -559,13 +662,6 @@ class VoicePromptOrchestrator:
                 if any(span not in final_output for span in pipe_res.spans):
                     return None
 
-            tr = TranscriptResult(
-                text=sc_res.transcript,
-                backend="gemini",
-                model=sc_res.model,
-                ms=sc_res.ms,
-                audio_seconds=float(trimmed_audio.size / SAMPLE_RATE),
-            )
             pr = ProcessResult(
                 output=final_output,
                 mode=mode,
@@ -575,6 +671,10 @@ class VoicePromptOrchestrator:
                 timings={"rules_s": 0.0, "llm_s": sc_res.ms / 1000.0},
             )
             return tr, pr
+        except STTError as exc:
+            self.stt_router.report_error("gemini", exc)
+            logger.debug("Single-call Gemini mode STT error (%s); falling back to two-step path.", exc)
+            return None
         except Exception as exc:
             logger.debug("Single-call Gemini mode failed (%s); falling back to two-step path.", exc)
             return None
@@ -585,12 +685,19 @@ class VoicePromptOrchestrator:
         mode: ModeName,
         prior_segments: list[TranscriptResult] | None = None,
         is_rerun: bool = False,
+        *,
+        target_hwnd: int | None = None,
+        target_proc_name: str | None = None,
+        target_local_only: bool | None = None,
     ) -> ProcessResult | None:
         """
         Execute `VAD -> STT -> PromptEngine(input_type="transcript") -> inject_text` (Task 1.6).
         """
         t_start = time.perf_counter()
         prior = list(prior_segments) if prior_segments else []
+        eff_hwnd = self._target_hwnd if target_hwnd is None else target_hwnd
+        eff_proc = self._target_proc_name if target_proc_name is None else target_proc_name
+        eff_local_only = self._target_local_only if target_local_only is None else target_local_only
         vad_s = 0.0
         stt_s = 0.0
         audio_s = 0.0
@@ -605,12 +712,12 @@ class VoicePromptOrchestrator:
                 audio_s = float(raw_arr.size / SAMPLE_RATE) + sum(p.audio_seconds for p in prior)
 
                 t_vad = time.perf_counter()
-                has_rem_speech = self.vad.has_speech(raw_arr, sample_rate=SAMPLE_RATE)
-                trimmed = self.vad.trim(raw_arr, sample_rate=SAMPLE_RATE) if has_rem_speech else np.zeros(0, dtype=np.float32)
+                _has_speech, trimmed = self.vad.trim_if_speech(raw_arr, sample_rate=SAMPLE_RATE)
                 vad_s = time.perf_counter() - t_vad
 
                 if trimmed.size == 0 and not prior:
-                    self.tray.set_state("idle")
+                    self._update_tray_idle_badge()
+                    self.overlay.hide_progress()
                     self._notify_user("No speech detected", color="#f59e0b")
                     return None
 
@@ -618,16 +725,17 @@ class VoicePromptOrchestrator:
                 if (
                     not prior
                     and self.settings.stt.single_call
+                    and self.settings.stt.profile in ("stt_cloud", "stt_cloud_only")
                     and self.settings.stt.allow_cloud_audio
                     and self.settings.privacy.allow_cloud_text
-                    and not self._target_local_only
+                    and not eff_local_only
                 ):
                     self.overlay.show_progress("Transcribing & Refining (Gemini)…", delay_ms=150)
                     sc_pair = self._try_single_call_gemini(trimmed, mode)
                     if sc_pair is not None:
                         combined_stt, proc_res = sc_pair
                         self._last_transcript = combined_stt
-                        self.overlay.hide()
+                        self.overlay.hide_progress()
                         return self._finalize_injection(
                             proc_res=proc_res,
                             stt_res=combined_stt,
@@ -636,6 +744,8 @@ class VoicePromptOrchestrator:
                             audio_s=audio_s,
                             vad_s=vad_s,
                             stt_s=combined_stt.ms / 1000.0,
+                            target_hwnd=eff_hwnd,
+                            target_proc_name=eff_proc,
                         )
 
                 if trimmed.size > 0:
@@ -646,7 +756,7 @@ class VoicePromptOrchestrator:
                     rem_stt = self.stt_router.transcribe(
                         trimmed,
                         vocab_prompt=v_prompt,
-                        force_local=self._target_local_only,
+                        force_local=eff_local_only,
                         sample_rate=SAMPLE_RATE,
                     )
                     stt_s = time.perf_counter() - t_stt
@@ -654,7 +764,7 @@ class VoicePromptOrchestrator:
                         prior.append(rem_stt)
 
                 if not prior:
-                    self.overlay.hide()
+                    self.overlay.hide_progress()
                     self._update_tray_idle_badge()
                     self._notify_user("No speech detected", color="#f59e0b")
                     return None
@@ -671,7 +781,7 @@ class VoicePromptOrchestrator:
                 self._last_transcript = combined_stt
 
             if not combined_stt.text.strip():
-                self.overlay.hide()
+                self.overlay.hide_progress()
                 self._update_tray_idle_badge()
                 self._notify_user("No speech detected", color="#f59e0b")
                 return None
@@ -689,16 +799,16 @@ class VoicePromptOrchestrator:
                 combined_stt.text,
                 mode=mode,
                 extra_signals=stt_signals,
-                local_only=self._target_local_only,
+                local_only=eff_local_only,
             )
         except STTError as exc:
-            self.overlay.hide()
+            self.overlay.hide_progress()
             self.tray.set_state("error", flash_back_ms=1200)
             self.sounds.play_error()
             logger.warning("STT failed: %s", exc)
             return None
         finally:
-            self.overlay.hide()
+            self.overlay.hide_progress()
 
         return self._finalize_injection(
             proc_res=proc_res,
@@ -708,6 +818,8 @@ class VoicePromptOrchestrator:
             audio_s=audio_s,
             vad_s=vad_s,
             stt_s=stt_s,
+            target_hwnd=eff_hwnd,
+            target_proc_name=eff_proc,
         )
 
     def _finalize_injection(
@@ -720,11 +832,13 @@ class VoicePromptOrchestrator:
         audio_s: float,
         vad_s: float,
         stt_s: float,
+        target_hwnd: int,
+        target_proc_name: str,
     ) -> ProcessResult:
         pasted_ok, paste_ms = inject_text(
             text=proc_res.output,
-            target_hwnd=self._target_hwnd,
-            process_name=self._target_proc_name,
+            target_hwnd=target_hwnd,
+            process_name=target_proc_name,
             settings=self.settings,
             on_notice=self._notify_user,
         )
@@ -763,25 +877,38 @@ class VoicePromptOrchestrator:
             paste_s,
             total_s,
             mode,
-            self._target_proc_name,
+            target_proc_name,
         )
         return proc_res
 
     def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                kind, audio, mode, prior = self._work_queue.get(timeout=0.2)
+                job = self._work_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
 
             with self._busy_lock:
                 self._is_busy = True
             try:
+                prior: list[TranscriptResult] = list(job.prior_segments)
+                if job.inc_thread is not None and job.inc_thread.is_alive():
+                    # Wait for any in-flight incremental STT HTTP call (up to 5.0 s) on the worker thread
+                    job.inc_thread.join(timeout=5.0)
+                if job.inc_lock is not None:
+                    with job.inc_lock:
+                        prior.extend(job.inc_results)
+                else:
+                    prior.extend(job.inc_results)
+
                 self.process_utterance(
-                    audio=audio,
-                    mode=mode,
+                    audio=job.audio,
+                    mode=job.mode,
                     prior_segments=prior,
-                    is_rerun=(kind == "rerun"),
+                    is_rerun=(job.kind == "rerun"),
+                    target_hwnd=job.target_hwnd,
+                    target_proc_name=job.target_proc_name,
+                    target_local_only=job.target_local_only,
                 )
             except Exception as exc:
                 logger.exception("Unhandled error during utterance processing: %s", exc)
@@ -794,7 +921,8 @@ class VoicePromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting VoicePrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
-        run_first_run_wizard_if_needed(force=False, config_path=self.config_path)
+        if run_first_run_wizard_if_needed(force=False, config_path=self.config_path):
+            self.reload_all()
         self.overlay.start()
         self.tray.start()
         self.watcher.start()
@@ -802,7 +930,8 @@ class VoicePromptOrchestrator:
         self.hotkeys.start()
 
         # Warm provider connections in background at startup (§4.7)
-        threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
+        if self.settings.privacy.allow_cloud_text:
+            threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
 
         worker = threading.Thread(target=self._worker_loop, daemon=True, name="voice-worker")
         worker.start()
@@ -819,12 +948,14 @@ class VoicePromptOrchestrator:
         if self._stop_event.is_set():
             return
         self._stop_event.set()
-        self._incremental_stop.set()
+        self._session_inc_stop.set()
         self.hotkeys.stop()
+        self._ptt_executor.shutdown(wait=False, cancel_futures=True)
         self.recorder.close_stream()
         self.watcher.stop()
         self.overlay.stop()
         self.tray.stop()
+        self.stt_router.close()
         self.engine.conn_manager.close_all()
         logger.info("VoicePrompt AI stopped cleanly.")
 

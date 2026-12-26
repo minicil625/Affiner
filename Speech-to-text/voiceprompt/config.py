@@ -76,7 +76,7 @@ class STTConfig(BaseModel):
             return [b for b in self.chain if b in ("groq", "gemini")] or ["groq", "gemini"]
         if self.profile in ("stt_local_light", "stt_local_accurate"):
             if self.chain == default_chain:
-                return ["local_light", "groq", "gemini"] if self.allow_cloud_audio else ["local_light"]
+                return ["local_light"]
         return list(self.chain)
 
     def resolved_local_model(self) -> LocalWhisperModelName:

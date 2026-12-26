@@ -251,3 +251,105 @@ def test_rate_limiter_concurrent_usage_json_never_corrupts(tmp_path: Path) -> No
     summary = limiter1.get_daily_summary()
     assert summary["groq"]["requests"] == 60
     assert summary["groq"]["tokens"] == 60 * 75
+
+
+def test_hedge_fast_primary_post_guard_failure_still_tries_secondary(tmp_path: Path) -> None:
+    """When primary finishes before hedge delay and fails post_guard, uncalled secondary must NOT be skipped."""
+    settings = CoreSettings()
+    settings.routing.clean_only.chain = ["groq.fast", "cerebras.fast", "gemini.fast"]
+    settings.routing.clean_only.hedge = HedgeConfig(enabled=True, after_ms=400, trigger="first_token")
+    settings.routing.clean_only.timeout_ms = 2000
+
+    called: list[str] = []
+
+    def _groq_fast(provider: str, model: str, on_first_token: Any = None, **_: Any) -> LLMResult:
+        called.append(provider)
+        if on_first_token:
+            on_first_token()
+        return LLMResult(text="Sure, here is the answer!", provider=provider, model=model, ttft_ms=10.0, total_ms=15.0)
+
+    def _cerebras_ok(provider: str, model: str, on_first_token: Any = None, **_: Any) -> LLMResult:
+        called.append(provider)
+        if on_first_token:
+            on_first_token()
+        return LLMResult(text="Cleaned prompt.", provider=provider, model=model, ttft_ms=20.0, total_ms=30.0)
+
+    router = LLMRouter(
+        settings=settings,
+        backend=ScriptedMockBackend({"groq": _groq_fast, "cerebras": _cerebras_ok}),
+        rate_limiter=RateLimiter(usage_file=tmp_path / "usage.json"),
+        key_getter=lambda _: "test-key",
+    )
+
+    res = router.route(
+        "clean_only",
+        "sys",
+        "usr",
+        post_guard=lambda r: not r.text.startswith("Sure"),
+    )
+    assert res.provider == "cerebras"
+    assert called == ["groq", "cerebras"]
+
+
+def test_openai_compat_null_content_malformed_json_and_stream_input_tokens() -> None:
+    import httpx
+
+    from promptcore.llm.net import ConnectionManager
+    from promptcore.llm.openai_compat import OpenAICompatibleBackend
+
+    def _null_content_transport(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": None}}], "usage": {}})
+
+    mgr = ConnectionManager(key_getter=lambda _: "test-key")
+    mgr._clients["groq"] = httpx.Client(
+        base_url="https://api.groq.com/openai/v1",
+        transport=httpx.MockTransport(_null_content_transport),
+    )
+    backend = OpenAICompatibleBackend(conn_manager=mgr, key_getter=lambda _: "test-key")
+    try:
+        res = backend.generate("system prompt text", "user prompt text", provider="groq", model="llama-3.1-8b-instant", stream=False)
+        assert res.text == ""
+        assert res.input_tokens > 0
+
+        # Malformed HTML 200 raises LLMServerError (caught by PromptEngine), not raw JSONDecodeError
+        mgr._clients["groq"] = httpx.Client(
+            base_url="https://api.groq.com/openai/v1",
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, text="<html>Bad Gateway</html>")),
+        )
+        with pytest.raises(LLMServerError):
+            backend.generate("sys", "usr", provider="groq", model="llama-3.1-8b-instant", stream=False)
+
+        # Streaming SSE without usage chunk still estimates input_tokens > 0
+        sse_body = 'data: {"choices":[{"delta":{"content":"Hello world."}}]}\n\ndata: [DONE]\n\n'
+        mgr._clients["groq"] = httpx.Client(
+            base_url="https://api.groq.com/openai/v1",
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, text=sse_body)),
+        )
+        stream_res = backend.generate("system prompt text", "user prompt text", provider="groq", model="llama-3.1-8b-instant", stream=True)
+        assert stream_res.text == "Hello world."
+        assert stream_res.input_tokens > 0
+        assert stream_res.output_tokens > 0
+    finally:
+        mgr.close_all()
+
+
+def test_prompt_engine_warmup_and_prewarm_respect_allow_cloud_text(tmp_path: Path) -> None:
+    from promptcore.prompt_engine import PromptEngine
+
+    warmup_calls: list[str] = []
+
+    class _SpyBackend(ScriptedMockBackend):
+        def warmup(self, provider: str) -> bool:
+            warmup_calls.append(provider)
+            return True
+
+    settings = CoreSettings()
+    settings.privacy.allow_cloud_text = False
+    engine = PromptEngine(
+        settings=settings,
+        backend=_SpyBackend({}),
+        rate_limiter=RateLimiter(usage_file=tmp_path / "usage.json"),
+    )
+    assert engine.warmup() == {}
+    engine.prewarm("clean_only")
+    assert warmup_calls == []

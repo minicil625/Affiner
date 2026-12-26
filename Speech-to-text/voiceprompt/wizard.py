@@ -206,7 +206,10 @@ def run_first_run_wizard_if_needed(
             val = var.get().strip()
             if val and set_key(prov_id, val):
                 saved_any = True
-        save_config_field(cfg_file, "stt", "profile", profile_var.get())
+        selected_profile = profile_var.get()
+        save_config_field(cfg_file, "stt", "profile", selected_profile)
+        if selected_profile in ("stt_local_light", "stt_local_accurate"):
+            save_config_field(cfg_file, "stt", "allow_cloud_audio", False)
         save_config_field(cfg_file, "hotkeys", "push_to_talk", ptt_var.get())
         set_start_with_windows(startup_var.get())
         if saved_any:

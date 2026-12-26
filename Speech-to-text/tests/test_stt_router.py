@@ -303,3 +303,121 @@ def test_voiceprompt_main_import_and_groq_whisper_multipart_touch(monkeypatch: p
     finally:
         conn_mgr.close_all()
 
+
+def test_local_profile_blocks_cloud_and_groq_stt_does_not_clobber_llm_quota(tmp_path: Path) -> None:
+    # 1. Local profile must never silently upload audio to cloud even if allow_cloud_audio=True
+    local_settings = AppSettings()
+    local_settings.stt.profile = "stt_local_light"
+    local_settings.stt.allow_cloud_audio = True
+    b_groq = _FakeSTTBackend("groq", TranscriptResult(text="cloud leak", backend="groq"))
+    b_local_down = _FakeSTTBackend("local_light", TranscriptResult(text=""), is_healthy=False)
+    router_local = STTRouter(
+        settings=local_settings,
+        rate_limiter=RateLimiter(usage_file=tmp_path / "usage_local.json"),
+        backends={"groq": b_groq, "local_light": b_local_down},
+    )
+    with pytest.raises(STTUnavailableError, match="Local STT required"):
+        router_local.transcribe(np.ones(8000, dtype=np.float32))
+    assert b_groq.calls == 0
+
+    # 2. Groq Whisper low remaining-requests header must not lock out Groq LLM (14,400 RPD bucket)
+    cloud_settings = AppSettings()
+    limiter = RateLimiter(
+        limits_by_provider={name: p.limits for name, p in cloud_settings.providers.items()},
+        usage_file=tmp_path / "usage_cloud.json",
+    )
+    b_groq_hdrs = _FakeSTTBackend(
+        "groq",
+        TranscriptResult(
+            text="Hello world",
+            backend="groq",
+            model="whisper-large-v3-turbo",
+            headers={"x-ratelimit-remaining-requests": "500"},
+        ),
+    )
+    router_cloud = STTRouter(
+        settings=cloud_settings,
+        rate_limiter=limiter,
+        backends={"groq": b_groq_hdrs},
+    )
+    res = router_cloud.transcribe(np.ones(8000, dtype=np.float32))
+    assert res.text == "Hello world"
+    # Groq LLM still has full capacity because Whisper headers did not pollute the "groq" LLM bucket
+    assert limiter.has_capacity("groq", estimated_tokens=250) is True
+
+
+def test_gemini_audio_uses_header_auth_and_detects_wav_mime(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    import voiceprompt.stt.gemini_audio as gem_mod
+
+    captured: dict[str, object] = {}
+
+    def _mock_gemini(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["api_key_header"] = request.headers.get("x-goog-api-key")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Open config.yaml"}]}}]},
+        )
+
+    import json
+
+    monkeypatch.setattr(gem_mod, "get_secret", lambda p: "AIzaSecretTestKey1234567890" if p == "gemini" else None)
+    client = httpx.Client(
+        base_url=gem_mod.GEMINI_API_BASE,
+        transport=httpx.MockTransport(_mock_gemini),
+    )
+    backend = gem_mod.GeminiAudioBackend(http_client=client)
+    try:
+        res = backend.transcribe(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+        assert res.text == "Open config.yaml"
+        assert "key=" not in str(captured["url"])
+        assert captured["api_key_header"] == "AIzaSecretTestKey1234567890"
+        inline_data = captured["body"]["contents"][0]["parts"][0]["inlineData"]  # type: ignore[index]
+        assert inline_data["mimeType"] == "audio/wav"
+    finally:
+        backend.close()
+
+
+def test_vad_direct_onnx_v5_pure_numpy_and_trim_if_speech() -> None:
+    class _FakeOrtInput:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _FakeOrtSession:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_inputs(self) -> list[_FakeOrtInput]:
+            return [_FakeOrtInput("input"), _FakeOrtInput("state"), _FakeOrtInput("sr")]
+
+        def run(self, _outputs: object, feed: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+            self.calls += 1
+            assert isinstance(feed["input"], np.ndarray)
+            assert feed["input"].shape == (1, 576)
+            assert feed["state"].shape == (2, 1, 128)
+            rms = float(np.sqrt(np.mean(np.square(feed["input"]))))
+            prob = np.array([[0.92 if rms > 0.05 else 0.02]], dtype=np.float32)
+            return prob, feed["state"]
+
+    vad = VADProcessor(use_silero=True)
+    fake_session = _FakeOrtSession()
+    vad._ort_session = fake_session
+    vad._ort_input_names = {"input", "state", "sr"}
+
+    silence = np.zeros(SAMPLE_RATE // 2, dtype=np.float32)
+    t = np.linspace(0.0, 0.5, SAMPLE_RATE // 2, endpoint=False, dtype=np.float32)
+    speech = (0.25 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    clip = np.concatenate([silence, speech, silence])
+
+    has_sp, trimmed = vad.trim_if_speech(clip)
+    assert has_sp is True
+    assert trimmed.size > 0
+    assert trimmed.size < clip.size
+    # Computed in a single VAD pass (not twice)
+    expected_frames = int(np.ceil(clip.size / 512))
+    assert fake_session.calls == expected_frames
+
+

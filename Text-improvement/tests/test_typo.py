@@ -74,10 +74,10 @@ def test_synthetic_typo_set_accuracy_over_95_percent(tmp_path: Path) -> None:
     """
     Task 2.3 AC: >= 95% of synthetic typos corrected, pickle cache works cleanly.
     """
-    engine = _make_engine(tmp_path)
-    assert (tmp_path / "symspell.pkl").exists()
+    _make_engine(tmp_path)
+    assert (tmp_path / "symspell.json").exists()
 
-    # Reload from pickle cache to verify pickle round-trip
+    # Reload from JSON cache to verify safe cache round-trip
     cached_engine = _make_engine(tmp_path)
 
     typo_pairs = [
@@ -121,3 +121,23 @@ def test_synthetic_typo_set_accuracy_over_95_percent(tmp_path: Path) -> None:
 
     accuracy = corrected_count / len(typo_pairs)
     assert accuracy >= 0.95, f"Expected >= 95% accuracy, got {accuracy:.1%}"
+
+
+def test_typo_engine_uses_safe_json_cache_instead_of_pickle(tmp_path: Path) -> None:
+    import json
+
+    legacy_pkl_path = tmp_path / "symspell.pkl"
+    # Even if a legacy .pkl path is passed, TypoEngine writes a pure .json sibling and never unpickles
+    legacy_pkl_path.write_bytes(b"NOT_A_PICKLE_AND_NEVER_LOADED")
+
+    TypoEngine(lazy_load=False, pickle_cache_path=legacy_pkl_path)
+    json_cache = tmp_path / "symspell.json"
+    assert json_cache.exists()
+    data = json.loads(json_cache.read_text(encoding="utf-8"))
+    assert data["sig"][0] == "symspell_json_v3"
+    assert "connection" in data["words"]
+
+    # Second instance hydrates cleanly from JSON cache and corrects typos identically
+    e2 = TypoEngine(lazy_load=False, pickle_cache_path=legacy_pkl_path)
+    out, _ = e2.process_masked_text("fix teh conection bug")
+    assert out == "fix the connection bug"

@@ -54,37 +54,94 @@ def get_clipboard_sequence_number() -> int:
     return int(ctypes.windll.user32.GetClipboardSequenceNumber())
 
 
+def _query_process_name_win32(pid: int) -> str | None:
+    """Fallback process-name lookup via `QueryFullProcessImageNameW` when `psutil` raises AccessDenied."""
+    if not IS_WINDOWS or pid <= 0:
+        return None
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h_proc:
+        return None
+    try:
+        buf_size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(buf_size.value)
+        if kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_size)):
+            return buf.value.rsplit("\\", 1)[-1] or None
+        return None
+    finally:
+        kernel32.CloseHandle(h_proc)
+
+
 def _is_process_elevated(pid: int) -> bool:
     """Return True if target PID is running elevated and we cannot inject keystrokes into it (Task 6.1)."""
     if not IS_WINDOWS or pid <= 0:
         return False
+    from ctypes import wintypes
+
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     TOKEN_QUERY = 0x0008
-    TokenElevation = 20
-    kernel32 = ctypes.windll.kernel32
-    advapi32 = ctypes.windll.advapi32
+    TOKEN_ELEVATION = 20
+    ERROR_ACCESS_DENIED = 5
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
 
     h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h_proc:
         return True
 
     try:
-        h_token = ctypes.c_void_p()
+        h_token = wintypes.HANDLE()
         if not advapi32.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_token)):
-            return False
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
         try:
-            elevation = ctypes.c_ulong(0)
-            ret_len = ctypes.c_ulong(0)
+            elevation = wintypes.DWORD(0)
+            ret_len = wintypes.DWORD(0)
             res = advapi32.GetTokenInformation(
                 h_token,
-                TokenElevation,
+                TOKEN_ELEVATION,
                 ctypes.byref(elevation),
                 ctypes.sizeof(elevation),
                 ctypes.byref(ret_len),
             )
             if res:
                 return bool(elevation.value)
-            return False
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
         finally:
             kernel32.CloseHandle(h_token)
     finally:
@@ -101,7 +158,10 @@ def is_current_process_elevated() -> bool:
 
 
 def get_foreground_window_info() -> tuple[int, str, bool]:
-    """Return `(hwnd, process_name, target_requires_admin)` for the active foreground window."""
+    """
+    Return `(hwnd, process_name, target_requires_admin)` for the active foreground window.
+    Isolates process-name lookup so `psutil.AccessDenied` never bypasses elevation or `excluded_apps`.
+    """
     if not IS_WINDOWS:
         return 0, "unknown.exe", False
     try:
@@ -109,12 +169,24 @@ def get_foreground_window_info() -> tuple[int, str, bool]:
         if not hwnd:
             return 0, "unknown.exe", False
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        proc_name = psutil.Process(pid).name() if pid > 0 else "unknown.exe"
-        target_elevated = _is_process_elevated(pid) and not is_current_process_elevated()
-        return hwnd, proc_name, target_elevated
     except Exception as exc:
         logger.debug("Could not inspect foreground window: %s", exc)
         return 0, "unknown.exe", False
+
+    proc_name = "unknown.exe"
+    if pid > 0:
+        try:
+            proc_name = psutil.Process(pid).name()
+        except Exception:
+            fallback_name = _query_process_name_win32(pid)
+            if fallback_name:
+                proc_name = fallback_name
+
+    try:
+        target_elevated = _is_process_elevated(pid) and not is_current_process_elevated()
+    except Exception:
+        target_elevated = False
+    return hwnd, proc_name, target_elevated
 
 
 def _open_clipboard_with_retry(retries: int = 10, delay_ms: int = 5) -> bool:

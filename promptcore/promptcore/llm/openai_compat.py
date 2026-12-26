@@ -272,12 +272,34 @@ class OpenAICompatibleBackend:
         if on_first_token:
             on_first_token()
 
-        data = resp.json()
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise LLMServerError(
+                f"Invalid JSON payload from {provider}/{model}: {exc}",
+                provider=provider,
+                model=model,
+                status_code=resp.status_code,
+            ) from exc
+        if not isinstance(data, dict):
+            raise LLMServerError(
+                f"Unexpected non-object JSON payload from {provider}/{model}",
+                provider=provider,
+                model=model,
+                status_code=resp.status_code,
+            )
         choices = data.get("choices") or []
-        raw_text = choices[0].get("message", {}).get("content", "") if choices else ""
+        first_msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+        raw_text = first_msg.get("content") or ""
+        if not isinstance(raw_text, str):
+            raw_text = str(raw_text)
         usage = data.get("usage") or {}
         in_tok = int(usage.get("prompt_tokens") or 0)
         out_tok = int(usage.get("completion_tokens") or 0)
+        if in_tok == 0:
+            msgs = payload.get("messages") or []
+            in_chars = sum(len(str(m.get("content") or "")) for m in msgs if isinstance(m, dict))
+            in_tok = max(1, in_chars // 4)
         headers = {k.lower(): v for k, v in resp.headers.items()}
 
         return LLMResult(
@@ -370,6 +392,10 @@ class OpenAICompatibleBackend:
 
         total_ms = (time.perf_counter() - t0) * 1000.0
         full_text = _strip_output_tags("".join(chunks))
+        if in_tok == 0:
+            msgs = payload.get("messages") or []
+            in_chars = sum(len(str(m.get("content") or "")) for m in msgs if isinstance(m, dict))
+            in_tok = max(1, in_chars // 4)
         if out_tok == 0 and full_text:
             out_tok = max(1, len(full_text) // 4)
 

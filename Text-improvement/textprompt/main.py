@@ -38,7 +38,7 @@ from textprompt.hotkeys import HotkeyEvent, HotkeyManager
 from textprompt.injector import UndoManager, perform_undo, replace_selection
 from textprompt.overlay import StatusOverlay
 from textprompt.sounds import SoundPlayer
-from textprompt.text_capture import capture_selection, restore_clipboard
+from textprompt.text_capture import capture_selection, get_foreground_window_info, restore_clipboard
 from textprompt.tray_app import TrayApp
 from textprompt.typo import TypoEngine
 from textprompt.wizard import run_first_run_wizard_if_needed
@@ -160,7 +160,7 @@ class TextPromptOrchestrator:
 
         vocab = Vocabulary.from_file(self.vocab_path)
         shorthand_keys = set(load_shorthand_file(self.shorthand_path).keys())
-        pickle_cache = get_textprompt_appdata_dir() / "symspell.pkl"
+        pickle_cache = get_textprompt_appdata_dir() / "symspell.json"
         self.typo_engine = TypoEngine(
             extra_dictionaries=self.settings.typo.extra_dictionaries,
             vocab=vocab,
@@ -202,7 +202,7 @@ class TextPromptOrchestrator:
             toggle_exclude_training=self._toggle_exclude_training,
             is_paused=lambda: self.hotkeys.paused,
             toggle_pause=lambda: self.hotkeys.set_paused(not self.hotkeys.paused),
-            on_undo=lambda: perform_undo(self.undo_mgr, self.settings, on_notice=self._notify_user),
+            on_undo=lambda: self._work_queue.put(HotkeyEvent(action="undo_tray", mode=None, timestamp=time.perf_counter())),
             on_reload=self.reload_all,
             on_quit=self.stop,
             config_path=self.config_path,
@@ -311,15 +311,21 @@ class TextPromptOrchestrator:
             self.cycle_active_mode()
             return
         if event.action == "undo_last":
-            perform_undo(self.undo_mgr, self.settings, on_notice=self._notify_user)
+            # Dispatch undo onto worker thread so it never blocks Win32 GetMessageW or races clipboard
+            self._work_queue.put(HotkeyEvent(action="undo_last", mode=None, timestamp=event.timestamp))
             return
 
         target_mode: ModeName = (event.mode or self.active_mode)  # type: ignore[assignment]
-        # Pre-warm primary provider on hotkey press (§4.7, Task 1.1)
-        self.engine.prewarm(target_mode)
+        # Pre-warm primary provider on hotkey press (§4.7, Task 1.1), respecting privacy & excluded_apps
+        with self._reload_lock:
+            cur_settings = self.settings
+        if cur_settings.privacy.allow_cloud_text:
+            _, fg_proc, _ = get_foreground_window_info()
+            if not cur_settings.is_app_excluded(fg_proc):
+                self.engine.prewarm(target_mode)
 
         with self._busy_lock:
-            if self._is_busy and self.settings.ui.busy_behavior == "ignore":
+            if self._is_busy and cur_settings.ui.busy_behavior == "ignore":
                 self.overlay.show_toast("Busy refining…", duration_ms=700, color="#f59e0b")
                 return
 
@@ -332,7 +338,9 @@ class TextPromptOrchestrator:
         Execute a single `capture -> process -> replace` cycle on the worker thread.
         """
         t_trigger = time.perf_counter()
-        cap = capture_selection(self.settings)
+        with self._reload_lock:
+            settings_snap = self.settings
+        cap = capture_selection(settings_snap)
 
         if cap.is_elevated:
             self.tray.set_state("error", flash_back_ms=1200)
@@ -350,12 +358,12 @@ class TextPromptOrchestrator:
             self.sounds.play_error()
             orig_len = cap.original_length or len(cap.text)
             self._notify_user(
-                f"Selection too long ({orig_len:,} > {self.settings.capture.max_chars:,} chars); aborted to prevent data loss",
+                f"Selection too long ({orig_len:,} > {settings_snap.capture.max_chars:,} chars); aborted to prevent data loss",
                 color="#ef4444",
             )
             return None
 
-        if self.settings.debug_log_text:
+        if settings_snap.debug_log_text:
             logger.info("Captured text (%d chars): %r", len(cap.text), cap.text)
 
         self.tray.set_state("refining")
@@ -375,7 +383,7 @@ class TextPromptOrchestrator:
             backup=cap.backup,
             target_hwnd=cap.hwnd,
             process_name=cap.process_name,
-            settings=self.settings,
+            settings=settings_snap,
             on_notice=self._notify_user,
         )
 
@@ -430,8 +438,27 @@ class TextPromptOrchestrator:
             with self._busy_lock:
                 self._is_busy = True
             try:
-                target_mode: ModeName = (event.mode or self.active_mode)  # type: ignore[assignment]
-                self.handle_trigger_once(target_mode)
+                if event.action == "undo_last":
+                    with self._reload_lock:
+                        cur_settings = self.settings
+                    perform_undo(
+                        self.undo_mgr,
+                        cur_settings,
+                        on_notice=self._notify_user,
+                        allow_focus_restore=False,
+                    )
+                elif event.action == "undo_tray":
+                    with self._reload_lock:
+                        cur_settings = self.settings
+                    perform_undo(
+                        self.undo_mgr,
+                        cur_settings,
+                        on_notice=self._notify_user,
+                        allow_focus_restore=True,
+                    )
+                else:
+                    target_mode: ModeName = (event.mode or self.active_mode)  # type: ignore[assignment]
+                    self.handle_trigger_once(target_mode)
             except Exception as exc:
                 logger.exception("Unhandled error during trigger execution: %s", exc)
                 self.tray.set_state("error", flash_back_ms=1200)
@@ -443,14 +470,16 @@ class TextPromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting TextPrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
-        run_first_run_wizard_if_needed(force=False)
+        if run_first_run_wizard_if_needed(force=False):
+            self.reload_all()
         self.overlay.start()
         self.tray.start()
         self.watcher.start()
         self.hotkeys.start()
 
         # Warm provider connections in background at startup (§4.7)
-        threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
+        if self.settings.privacy.allow_cloud_text:
+            threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
 
         worker = threading.Thread(target=self._worker_loop, daemon=True, name="capture-worker")
         worker.start()

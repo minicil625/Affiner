@@ -24,7 +24,7 @@ from voiceprompt.stt.base import (
     SegmentInfo,
     TranscriptResult,
 )
-from voiceprompt.vad import SAMPLE_RATE, encode_flac
+from voiceprompt.vad import SAMPLE_RATE, detect_audio_format, encode_flac
 
 logger = logging.getLogger(__name__)
 
@@ -77,13 +77,14 @@ class GroqWhisperBackend:
             raise STTAuthError("Missing API key for provider 'groq'", backend="groq", status_code=401)
 
         if isinstance(audio, bytes):
-            flac_bytes = audio
+            audio_bytes = audio
             audio_seconds = 0.0
         else:
             arr = np.asarray(audio, dtype=np.float32).reshape(-1)
             audio_seconds = float(arr.size / max(1, sample_rate))
-            flac_bytes = encode_flac(arr, sample_rate=sample_rate)
+            audio_bytes = encode_flac(arr, sample_rate=sample_rate)
 
+        filename, mime_type = detect_audio_format(audio_bytes)
         data: dict[str, Any] = {
             "model": self.model,
             "language": "en",
@@ -94,7 +95,7 @@ class GroqWhisperBackend:
             data["prompt"] = vocab_prompt.strip()[:896]
 
         files = {
-            "file": ("audio.flac", flac_bytes, "audio/flac"),
+            "file": (filename, audio_bytes, mime_type),
         }
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -150,20 +151,22 @@ class GroqWhisperBackend:
         except Exception as exc:
             raise STTError(f"Invalid JSON from Groq Whisper: {exc}", backend="groq") from exc
 
-        text = str(body.get("text", "")).strip()
-        duration = float(body.get("duration", audio_seconds) or audio_seconds)
+        text = str(body.get("text") or "").strip()
+        duration = float(body.get("duration") or audio_seconds)
         raw_segments = body.get("segments") or []
         segments: list[SegmentInfo] = []
         for s in raw_segments:
             if not isinstance(s, dict):
                 continue
+            avg_lp = s.get("avg_logprob")
+            no_sp = s.get("no_speech_prob")
             segments.append(
                 SegmentInfo(
-                    text=str(s.get("text", "")),
-                    start=float(s.get("start", 0.0)),
-                    end=float(s.get("end", 0.0)),
-                    avg_logprob=float(s.get("avg_logprob", -0.2)),
-                    no_speech_prob=float(s.get("no_speech_prob", 0.0)),
+                    text=str(s.get("text") or ""),
+                    start=float(s.get("start") or 0.0),
+                    end=float(s.get("end") or 0.0),
+                    avg_logprob=float(avg_lp if avg_lp is not None else -0.2),
+                    no_speech_prob=float(no_sp if no_sp is not None else 0.0),
                 )
             )
 

@@ -18,7 +18,6 @@ from voiceprompt.config import AppSettings
 from voiceprompt.stt.base import (
     STTAuthError,
     STTBackend,
-    STTError,
     STTRateLimitError,
     STTTimeoutError,
     STTUnavailableError,
@@ -124,21 +123,58 @@ class STTRouter:
         with self._lock:
             self._cooldown_until[name] = time.monotonic() + max(1.0, seconds)
 
+    def is_provider_available(self, name: str) -> bool:
+        """Return True if `name` is not auth-disabled, not in cooldown, enabled, and healthy."""
+        norm = name.strip().lower()
+        backend = self.backends.get(norm)
+        if backend is None:
+            return False
+        prov_cfg = self.settings.providers.get(norm)
+        if prov_cfg is not None and not prov_cfg.enabled:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            if norm in self._disabled_auth:
+                return False
+            until = self._cooldown_until.get(norm, 0.0)
+            if now < until:
+                return False
+            if norm in self._cooldown_until:
+                del self._cooldown_until[norm]
+        return backend.healthy()
+
+    def report_error(self, name: str, exc: Exception) -> None:
+        """Public hook so callers (e.g. single-call Gemini) can report provider errors to router health state."""
+        self._handle_backend_error(name, exc)
+
+    def close(self) -> None:
+        """Close any owned backend HTTP clients cleanly."""
+        for backend in self.backends.values():
+            close_fn = getattr(backend, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
     def get_candidates(self, force_local: bool = False) -> list[str]:
         """
         Return ordered candidate STT backend names after applying the audio privacy gate,
         `exclude_training_providers`, auth-disablement, cooldowns, and healthy checks.
         """
-        # Audio privacy gate (Task 1.3): cloud STT is only allowed if allow_cloud_audio is True
-        # AND the foreground window is not in privacy.excluded_apps (force_local=False).
-        cloud_allowed = self.settings.stt.allow_cloud_audio and not force_local
+        # Audio privacy gate (Task 1.3): cloud STT is only allowed if allow_cloud_audio is True,
+        # the profile is not a strictly local profile, and the foreground window is not excluded.
+        local_profile = self.settings.stt.profile in ("stt_local_light", "stt_local_accurate")
+        cloud_allowed = self.settings.stt.allow_cloud_audio and not force_local and not local_profile
         if not cloud_allowed:
             return ["local_light"] if "local_light" in self.backends else []
 
         chain = self.settings.stt.resolved_chain()
         now = time.monotonic()
-        candidates: list[str] = []
+        with self._lock:
+            disabled_snapshot = set(self._disabled_auth)
 
+        candidates: list[str] = []
         for name in chain:
             norm = name.strip().lower()
             backend = self.backends.get(norm)
@@ -146,7 +182,10 @@ class STTRouter:
                 continue
 
             if norm in ("groq", "gemini"):
-                if norm in self._disabled_auth:
+                prov_cfg = self.settings.providers.get(norm)
+                if prov_cfg is not None and not prov_cfg.enabled:
+                    continue
+                if norm in disabled_snapshot:
                     continue
                 if self._is_in_cooldown(norm, now):
                     continue
@@ -154,7 +193,8 @@ class STTRouter:
                     continue
                 if not backend.healthy():
                     continue
-                if not self.rate_limiter.has_capacity(norm, estimated_tokens=50):
+                quota_key = "groq_stt" if norm == "groq" else norm
+                if not self.rate_limiter.has_capacity(quota_key, estimated_tokens=50):
                     continue
                 candidates.append(norm)
             elif norm == "local_light":
@@ -190,14 +230,15 @@ class STTRouter:
         Transcribe `audio` through the active STT candidate chain, apply hallucination guards,
         and record cloud STT usage in the shared `usage.json` file.
         """
-        cloud_allowed = self.settings.stt.allow_cloud_audio and not force_local
+        local_profile = self.settings.stt.profile in ("stt_local_light", "stt_local_accurate")
+        cloud_allowed = self.settings.stt.allow_cloud_audio and not force_local and not local_profile
         if not cloud_allowed:
             local_backend = self.backends.get("local_light")
             if local_backend is None or not local_backend.healthy():
                 if self.on_notice:
                     self.on_notice("Local STT required")
                 raise STTUnavailableError(
-                    "Local STT required (cloud audio disabled or excluded app active, and faster-whisper is not installed)",
+                    "Local STT required (cloud audio disabled, local profile active, or excluded app focused, and faster-whisper is not installed)",
                     backend="local_light",
                 )
             raw_res = local_backend.transcribe(audio, vocab_prompt=vocab_prompt, sample_rate=sample_rate)
@@ -223,12 +264,16 @@ class STTRouter:
                 raw_res = backend.transcribe(audio, vocab_prompt=vocab_prompt, sample_rate=sample_rate)
                 if name in ("groq", "gemini"):
                     est_tokens = max(10, int(len(raw_res.text) // 4) + 15)
+                    # Record Groq Whisper under "groq_stt" without passing audio headers into the
+                    # LLM "groq" bucket (Whisper has a ~2,000 RPD quota separate from Groq LLM's 14,400 RPD).
+                    quota_key = "groq_stt" if name == "groq" else name
+                    header_sync = None if name == "groq" else raw_res.headers
                     self.rate_limiter.record_usage(
-                        provider=name,
+                        provider=quota_key,
                         model=raw_res.model or name,
                         input_tokens=est_tokens,
                         output_tokens=0,
-                        headers=raw_res.headers,
+                        headers=header_sync,
                     )
                 if idx > 0 and self.on_notice:
                     self.on_notice(f"Switched to backup STT ({name})")

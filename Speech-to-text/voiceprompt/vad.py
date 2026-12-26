@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import io
 import logging
+import os
 import threading
 import wave
+from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
@@ -23,12 +25,31 @@ logger = logging.getLogger(__name__)
 SAMPLE_RATE: Final[int] = 16000
 FRAME_SAMPLES: Final[int] = 512  # 32 ms @ 16 kHz (Silero VAD standard window size)
 FRAME_MS: Final[float] = (FRAME_SAMPLES / SAMPLE_RATE) * 1000.0
+SILERO_CONTEXT_SAMPLES: Final[int] = 64  # 64-sample context window @ 16 kHz (Silero VAD v5)
+
+
+def _default_silero_onnx_paths() -> list[Path]:
+    """Candidate filesystem locations for standalone `silero_vad.onnx` (~2 MB, no PyTorch)."""
+    paths: list[Path] = []
+    env_path = os.environ.get("SILERO_VAD_ONNX_PATH")
+    if env_path:
+        paths.append(Path(env_path))
+    here = Path(__file__).resolve().parent
+    paths.append(here / "assets" / "silero_vad.onnx")
+    paths.append(here.parent / "models" / "silero_vad.onnx")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        paths.append(Path(appdata) / "VoicePrompt" / "models" / "silero_vad.onnx")
+    else:
+        paths.append(Path.home() / ".config" / "VoicePrompt" / "models" / "silero_vad.onnx")
+    return paths
 
 
 class VADProcessor:
     """
     Voice Activity Detector and audio silence trimmer (Task 1.1).
-    Uses Silero VAD ONNX (`silero_vad`) when available, with automatic energy-gate fallback.
+    Runs Silero VAD directly via `onnxruntime.InferenceSession` using pure NumPy
+    (thread-safe, no PyTorch dependency), with automatic deterministic energy-gate fallback.
     """
 
     def __init__(
@@ -39,6 +60,7 @@ class VADProcessor:
         target_pause_ms: int = 300,
         pad_ms: int = 96,
         use_silero: bool = True,
+        model_path: Path | str | None = None,
     ) -> None:
         self.threshold = threshold
         self.energy_threshold = energy_threshold
@@ -46,27 +68,89 @@ class VADProcessor:
         self.target_pause_ms = target_pause_ms
         self.pad_ms = pad_ms
         self._use_silero = use_silero
-        self._silero_model: Any = None
+        self._model_path = Path(model_path) if model_path is not None else None
+        self._ort_session: Any = None
+        self._ort_input_names: set[str] = set()
         self._silero_failed = False
         self._lock = threading.Lock()
 
-    def _get_silero_model(self) -> Any:
+    def _resolve_onnx_path(self) -> Path | None:
+        if self._model_path is not None:
+            return self._model_path if self._model_path.exists() else None
+        for candidate in _default_silero_onnx_paths():
+            if candidate.exists():
+                return candidate
+        return None
+
+    def _get_ort_session(self) -> Any:
         if not self._use_silero or self._silero_failed:
             return None
-        if self._silero_model is not None:
-            return self._silero_model
+        if self._ort_session is not None:
+            return self._ort_session
         with self._lock:
-            if self._silero_model is not None:
-                return self._silero_model
-            try:
-                from silero_vad import load_silero_vad
-
-                self._silero_model = load_silero_vad(onnx=True)
-                return self._silero_model
-            except Exception as exc:
-                logger.debug("Silero VAD ONNX not loaded (%s); using NumPy energy VAD.", exc)
+            if self._ort_session is not None:
+                return self._ort_session
+            if self._silero_failed:
+                return None
+            onnx_path = self._resolve_onnx_path()
+            if onnx_path is None:
+                logger.debug("silero_vad.onnx not found; using deterministic NumPy energy VAD.")
                 self._silero_failed = True
                 return None
+            try:
+                import onnxruntime as ort
+
+                opts = ort.SessionOptions()
+                opts.inter_op_num_threads = 1
+                opts.intra_op_num_threads = 1
+                session = ort.InferenceSession(
+                    str(onnx_path),
+                    sess_options=opts,
+                    providers=["CPUExecutionProvider"],
+                )
+                self._ort_input_names = {inp.name for inp in session.get_inputs()}
+                self._ort_session = session
+                return self._ort_session
+            except Exception as exc:
+                logger.debug("Silero ONNX Runtime session unavailable (%s); using NumPy energy VAD.", exc)
+                self._silero_failed = True
+                return None
+
+    def _run_silero_onnx(
+        self,
+        session: Any,
+        frames: np.ndarray,
+        sample_rate: int,
+    ) -> list[float]:
+        """
+        Run pure-NumPy Silero VAD ONNX inference with per-call local RNN state so
+        concurrent callers (incremental watcher + worker thread) never race on hidden state.
+        Supports both Silero v5 (`input`, `state`, `sr`) and v4 (`input`, `h`, `c`, `sr`).
+        """
+        n_frames = frames.shape[0]
+        sr_arr = np.array(sample_rate, dtype=np.int64)
+        probs: list[float] = []
+
+        if "state" in self._ort_input_names:
+            # Silero VAD v5 ONNX signature: input=(1, 576), state=(2, 1, 128), sr=int64
+            state = np.zeros((2, 1, 128), dtype=np.float32)
+            context = np.zeros((1, SILERO_CONTEXT_SAMPLES), dtype=np.float32)
+            for i in range(n_frames):
+                chunk = frames[i].reshape(1, FRAME_SAMPLES)
+                inp = np.concatenate([context, chunk], axis=1).astype(np.float32, copy=False)
+                out, state = session.run(None, {"input": inp, "state": state, "sr": sr_arr})
+                context = chunk[:, -SILERO_CONTEXT_SAMPLES:]
+                probs.append(float(np.asarray(out).reshape(-1)[0]))
+            return probs
+
+        # Silero VAD v4 ONNX signature: input=(1, 512), h=(2, 1, 64), c=(2, 1, 64), sr=int64
+        h = np.zeros((2, 1, 64), dtype=np.float32)
+        c = np.zeros((2, 1, 64), dtype=np.float32)
+        for i in range(n_frames):
+            chunk = frames[i].reshape(1, FRAME_SAMPLES).astype(np.float32, copy=False)
+            out, h, c = session.run(None, {"input": chunk, "sr": sr_arr, "h": h, "c": c})
+            probs.append(float(np.asarray(out).reshape(-1)[0]))
+        return probs
 
     def frame_speech_probabilities(
         self,
@@ -74,7 +158,7 @@ class VADProcessor:
         sample_rate: int = SAMPLE_RATE,
     ) -> list[float]:
         """
-        Compute per-frame (512-sample / 32 ms) speech probability in `[0.0, 1.0]`.
+        Compute per-frame (512-sample / 32 ms @ 16 kHz) speech probability in `[0.0, 1.0]`.
         """
         arr = np.asarray(audio, dtype=np.float32).reshape(-1)
         if arr.size == 0:
@@ -91,26 +175,16 @@ class VADProcessor:
         frames = padded.reshape(n_frames, FRAME_SAMPLES)
         rms_per_frame = np.sqrt(np.mean(np.square(frames), axis=1) + 1e-12)
 
-        model = self._get_silero_model()
-        if model is not None and sample_rate == SAMPLE_RATE:
+        session = self._get_ort_session()
+        if session is not None and sample_rate == SAMPLE_RATE:
             try:
-                if hasattr(model, "reset_states"):
-                    model.reset_states()
-                probs: list[float] = []
-                for i in range(n_frames):
-                    if rms_per_frame[i] < 1e-4:
-                        probs.append(0.0)
-                        continue
-                    chunk = frames[i]
-                    res = model(chunk, sample_rate)
-                    val = float(res.item() if hasattr(res, "item") else res)
-                    probs.append(val)
-                return probs
+                return self._run_silero_onnx(session, frames, sample_rate)
             except Exception as exc:
-                logger.debug("Silero inference fallback to energy VAD: %s", exc)
+                logger.debug("Silero ONNX inference fallback to energy VAD: %s", exc)
+                self._silero_failed = True
 
-        # Deterministic NumPy RMS + voice-band zero-crossing fallback
-        probs = []
+        # Deterministic NumPy RMS fallback
+        probs: list[float] = []
         for i in range(n_frames):
             rms = float(rms_per_frame[i])
             if rms < self.energy_threshold:
@@ -134,33 +208,25 @@ class VADProcessor:
             return False
         probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
         speech_frames = sum(1 for p in probs if p >= self.threshold)
-        min_frames = max(1, int(round(min_speech_ms / FRAME_MS)))
+        frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
+        min_frames = max(1, int(round(min_speech_ms / frame_ms)))
         return speech_frames >= min_frames
 
-    def trim(
+    def _trim_with_probs(
         self,
-        audio: np.ndarray,
-        sample_rate: int = SAMPLE_RATE,
+        arr: np.ndarray,
+        probs: list[float],
+        sample_rate: int,
     ) -> np.ndarray:
-        """
-        Strip leading and trailing silence (keeping `pad_ms` context around speech)
-        and compress internal silence stretches > `max_pause_ms` (700 ms) down to
-        `target_pause_ms` (300 ms) per Task 1.1.
-        Returns an empty array if no speech is detected.
-        """
-        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if arr.size == 0:
-            return np.zeros(0, dtype=np.float32)
-
-        probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
         is_speech = [p >= self.threshold for p in probs]
         if not any(is_speech):
             return np.zeros(0, dtype=np.float32)
 
         n_frames = len(is_speech)
-        pad_frames = max(1, int(round(self.pad_ms / FRAME_MS)))
-        max_pause_frames = max(2, int(round(self.max_pause_ms / FRAME_MS)))
-        target_pause_frames = max(1, int(round(self.target_pause_ms / FRAME_MS)))
+        frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
+        pad_frames = max(1, int(round(self.pad_ms / frame_ms)))
+        max_pause_frames = max(2, int(round(self.max_pause_ms / frame_ms)))
+        target_pause_frames = max(1, int(round(self.target_pause_ms / frame_ms)))
 
         first_speech = next(i for i, flag in enumerate(is_speech) if flag)
         last_speech = n_frames - 1 - next(i for i, flag in enumerate(reversed(is_speech)) if flag)
@@ -208,6 +274,44 @@ class VADProcessor:
             return np.zeros(0, dtype=np.float32)
         return np.concatenate(kept_chunks).astype(np.float32, copy=False)
 
+    def trim(
+        self,
+        audio: np.ndarray,
+        sample_rate: int = SAMPLE_RATE,
+    ) -> np.ndarray:
+        """
+        Strip leading and trailing silence (keeping `pad_ms` context around speech)
+        and compress internal silence stretches > `max_pause_ms` (700 ms) down to
+        `target_pause_ms` (300 ms) per Task 1.1.
+        Returns an empty array if no speech is detected.
+        """
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if arr.size == 0:
+            return np.zeros(0, dtype=np.float32)
+        probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
+        return self._trim_with_probs(arr, probs, sample_rate)
+
+    def trim_if_speech(
+        self,
+        audio: np.ndarray,
+        sample_rate: int = SAMPLE_RATE,
+        min_speech_ms: int = 128,
+    ) -> tuple[bool, np.ndarray]:
+        """
+        Compute VAD probabilities once, returning `(has_speech, trimmed_audio)`.
+        Avoids running VAD inference twice on every utterance.
+        """
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if arr.size < int(sample_rate * 0.15):
+            return False, np.zeros(0, dtype=np.float32)
+        probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
+        speech_frames = sum(1 for p in probs if p >= self.threshold)
+        frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
+        min_frames = max(1, int(round(min_speech_ms / frame_ms)))
+        if speech_frames < min_frames:
+            return False, np.zeros(0, dtype=np.float32)
+        return True, self._trim_with_probs(arr, probs, sample_rate)
+
     def find_incremental_split(
         self,
         audio: np.ndarray,
@@ -229,8 +333,9 @@ class VADProcessor:
         probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
         is_speech = [p >= self.threshold for p in probs]
 
-        min_speech_frames = max(1, int(round((min_speech_s * 1000.0) / FRAME_MS)))
-        min_pause_frames = max(2, int(round(min_pause_ms / FRAME_MS)))
+        frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
+        min_speech_frames = max(1, int(round((min_speech_s * 1000.0) / frame_ms)))
+        min_pause_frames = max(2, int(round(min_pause_ms / frame_ms)))
 
         cumulative_speech = 0
         pause_run = 0
@@ -246,6 +351,13 @@ class VADProcessor:
                         split_sample = min(arr.size, split_frame * FRAME_SAMPLES)
                         return split_sample
         return None
+
+
+def detect_audio_format(audio_bytes: bytes) -> tuple[str, str]:
+    """Return `(filename, mime_type)` matching the actual magic header of encoded audio bytes."""
+    if len(audio_bytes) >= 4 and audio_bytes[:4] == b"RIFF":
+        return "audio.wav", "audio/wav"
+    return "audio.flac", "audio/flac"
 
 
 def encode_flac(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:

@@ -166,6 +166,12 @@ class StatusOverlay:
             return
         self._cmd_queue.put(_OverlayCommand(kind="hide"))
 
+    def hide_progress(self) -> None:
+        """Hide recording/progress pills without cancelling active status or error toasts."""
+        if not self.enabled:
+            return
+        self._cmd_queue.put(_OverlayCommand(kind="hide_progress"))
+
     def _ui_loop(self) -> None:
         try:
             import tkinter as tk
@@ -219,6 +225,7 @@ class StatusOverlay:
             pending_after_id: str | None = None
             recording_base_text: str = ""
             is_showing_recording: bool = False
+            is_showing_toast: bool = False
 
             def _cancel_pending() -> None:
                 nonlocal pending_after_id
@@ -230,8 +237,9 @@ class StatusOverlay:
                     pending_after_id = None
 
             def _hide_window() -> None:
-                nonlocal is_showing_recording
+                nonlocal is_showing_recording, is_showing_toast
                 is_showing_recording = False
+                is_showing_toast = False
                 _cancel_pending()
                 if IS_WINDOWS and parent_hwnd:
                     ctypes.windll.user32.ShowWindow(parent_hwnd, SW_HIDE)
@@ -267,7 +275,7 @@ class StatusOverlay:
                     pending_after_id = root.after(auto_hide_ms, _hide_window)
 
             def _poll_queue() -> None:
-                nonlocal pending_after_id, recording_base_text, is_showing_recording
+                nonlocal pending_after_id, recording_base_text, is_showing_recording, is_showing_toast
                 try:
                     while True:
                         cmd = self._cmd_queue.get_nowait()
@@ -276,9 +284,13 @@ class StatusOverlay:
                             return
                         if cmd.kind == "hide":
                             _hide_window()
+                        elif cmd.kind == "hide_progress":
+                            if not is_showing_toast:
+                                _hide_window()
                         elif cmd.kind == "show_recording":
                             _cancel_pending()
                             is_showing_recording = True
+                            is_showing_toast = False
                             recording_base_text = cmd.text or "Listening"
                             bar = _render_level_bar(cmd.level)
                             _display_now(f"{recording_base_text}  {bar}", cmd.accent_color, auto_hide_ms=None)
@@ -288,6 +300,7 @@ class StatusOverlay:
                                 msg_label.configure(text=f"{recording_base_text}  {bar}")
                         elif cmd.kind == "show_progress":
                             is_showing_recording = False
+                            is_showing_toast = False
                             _cancel_pending()
                             if cmd.delay_ms > 0:
                                 pending_after_id = root.after(
@@ -298,6 +311,7 @@ class StatusOverlay:
                                 _display_now(cmd.text, cmd.accent_color, auto_hide_ms=8000)
                         elif cmd.kind == "show_toast":
                             is_showing_recording = False
+                            is_showing_toast = True
                             _cancel_pending()
                             _display_now(cmd.text, cmd.accent_color, auto_hide_ms=cmd.duration_ms)
                         elif cmd.kind == "run_callback" and cmd.callback is not None:

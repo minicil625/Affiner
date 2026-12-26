@@ -20,7 +20,6 @@ from textprompt.text_capture import (
     CF_UNICODETEXT,
     ClipboardBackup,
     _open_clipboard_with_retry,
-    backup_clipboard,
     get_clipboard_sequence_number,
     get_foreground_window_info,
     restore_clipboard,
@@ -115,7 +114,7 @@ def replace_selection(
 
     # Verify foreground HWND has not changed while rules/LLM were running (Task 1.3 & 6.1)
     cur_hwnd, _, _ = get_foreground_window_info()
-    if target_hwnd and cur_hwnd and cur_hwnd != target_hwnd:
+    if target_hwnd and cur_hwnd != target_hwnd:
         logger.info(
             "Foreground window changed (%s -> %s); leaving result on clipboard without pasting.",
             target_hwnd,
@@ -148,16 +147,17 @@ def perform_undo(
     undo_mgr: UndoManager,
     settings: AppSettings,
     on_notice: Callable[[str], None] | None = None,
+    *,
+    allow_focus_restore: bool = False,
 ) -> bool:
     """
     Revert the last replacement from `UndoManager`:
-      - Verifies that `record.hwnd` is still the active window (attempting to restore focus
-        to `record.hwnd` if invoked from the system tray menu).
-      - If the user switched to a different window, copies `record.original_text` to the
-        clipboard and notifies the user instead of injecting into the wrong window.
-      - When focused on `record.hwnd`, sends `Ctrl+Z` (native undo, which cleanly reverts
-        the prior paste without appending when the selection is collapsed) for standard GUI
-        editors, or the configured paste shortcut for terminal emulators.
+      - When `allow_focus_restore=True` (e.g. tray menu click), attempts to refocus `record.hwnd`.
+      - If the active window differs from `record.hwnd` (including `cur_hwnd == 0`), copies
+        `record.original_text` to the clipboard and notifies the user instead of injecting into the wrong window.
+      - For GUI editors (`ctrl+v`), sends native `Ctrl+Z` without touching the clipboard.
+      - For terminal emulators (which lack native text undo), copies `record.original_text` to
+        the clipboard and notifies the user instead of appending via `Ctrl+Shift+V`.
     """
     record = undo_mgr.pop_last()
     if record is None:
@@ -166,7 +166,7 @@ def perform_undo(
         return False
 
     cur_hwnd, proc_name, _ = get_foreground_window_info()
-    if record.hwnd and cur_hwnd != record.hwnd and IS_WINDOWS:
+    if allow_focus_restore and record.hwnd and cur_hwnd != record.hwnd and IS_WINDOWS:
         try:
             win32gui.SetForegroundWindow(record.hwnd)
             time.sleep(0.025)
@@ -174,7 +174,7 @@ def perform_undo(
         except Exception:
             pass
 
-    if record.hwnd and cur_hwnd and cur_hwnd != record.hwnd:
+    if record.hwnd and cur_hwnd != record.hwnd:
         write_clipboard_unicode_text(record.original_text)
         logger.info(
             "Foreground window (%s) differs from undo target (%s); copied original text to clipboard.",
@@ -185,28 +185,18 @@ def perform_undo(
             on_notice("Window changed — original text copied to clipboard")
         return False
 
-    backup = backup_clipboard(mode=settings.capture.backup_formats)
-    if not write_clipboard_unicode_text(record.original_text):
-        restore_clipboard(backup)
-        return False
-
     target_proc = record.process_name or proc_name
-    release_modifiers(wait_for_release=settings.capture.wait_for_release)
     paste_shortcut = settings.paste.get_paste_shortcut(target_proc)
     if paste_shortcut != "ctrl+v":
-        # Terminal emulators (Ctrl+Shift+V) do not support Ctrl+Z text undo
-        send_shortcut(paste_shortcut)
-    else:
-        # Native Ctrl+Z cleanly reverts the synthetic Ctrl+V replacement in GUI editors
-        send_shortcut("ctrl+z")
+        # Terminal emulators do not support native text Ctrl+Z, and pasting would append text
+        write_clipboard_unicode_text(record.original_text)
+        if on_notice:
+            on_notice("Terminal undo — original text copied to clipboard")
+        return True
 
-    backup.seq_after_paste = get_clipboard_sequence_number()
-    if settings.paste.restore_clipboard:
-        delay_s = settings.paste.restore_delay_ms / 1000.0
-        timer = threading.Timer(delay_s, restore_clipboard, args=(backup,))
-        timer.daemon = True
-        timer.name = "clipboard-restore"
-        timer.start()
+    # Native Ctrl+Z cleanly reverts the synthetic Ctrl+V replacement without touching the clipboard
+    release_modifiers(wait_for_release=settings.capture.wait_for_release)
+    send_shortcut("ctrl+z")
 
     if on_notice:
         on_notice("Undid last replacement")
