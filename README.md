@@ -1,6 +1,6 @@
 # Affiner
 
-**Affiner** is a \$0-cost, ultra-lightweight Windows desktop AI prompt-refinement suite built around a shared Python core engine (**`promptcore`**). It pairs two coexisting system-tray utilities—**TextPrompt AI** (selected text) and **VoicePrompt AI** (push-to-talk speech)—so you can turn messy typing or speech into clean, enhanced, or structured prompts anywhere on Windows.
+**Affiner** is a $0-cost, ultra-lightweight Windows desktop AI prompt-refinement suite built around a shared Python core engine (**`promptcore`**). It pairs two coexisting system-tray utilities—**TextPrompt AI** (selected text) and **VoicePrompt AI** (push-to-talk speech)—so you can turn messy typing or speech into clean, enhanced, or structured prompts anywhere on Windows.
 
 ---
 
@@ -8,11 +8,11 @@
 
 | Directory | Component | Description |
 |---|---|---|
-| [`promptcore/`](promptcore/) | Shared Core Engine & Desktop Primitives | Protected-span masking (`⟦n⟧`), `< 10 ms` deterministic rules, multi-provider free-tier LLM router (HTTP/2 pooling, 600 ms hedging, shared `filelock` quota tracking), and `promptcore.desktop` (Win32 keys/clipboard/elevation, single-thread Tk overlay/dialogs, comment-preserving YAML I/O). |
-| [`Text-improvement/`](Text-improvement/) | **TextPrompt AI** (`textprompt`) | Global hotkey selection capture, local SymSpell typo + language guard, fast-path local refinement, in-place paste, clipboard restoration, and 1-step Undo. |
-| [`Speech-to-text/`](Speech-to-text/) | **VoicePrompt AI** (`voiceprompt`) | Push-to-Talk (`Ctrl+Win` hold) & Toggle recording, ONNX Silero VAD silence trimming, Groq Whisper Turbo / Gemini Audio / optional local `faster-whisper` STT, incremental long-dictation transcription, and auto-paste. |
-| [`launch-video/`](launch-video/) | Launch Video v5 Pipeline | Deterministic 1080×1920 @ 60fps HTML/SVG + Playwright + FFmpeg renderer and Node.js 48 kHz procedural soundtrack generator. |
-| [`PROJECT_EXPLAINED.md`](PROJECT_EXPLAINED.md) | Deep Technical Walkthrough | Beginner-friendly walkthrough of `TextPrompt AI` and `promptcore` internals. |
+| [`promptcore/`](promptcore/) | Shared Core Engine & Desktop Primitives | Protected-span masking (`⟦n⟧`), `< 10 ms` deterministic rules, canonical tech vocabulary (`promptcore/data/vocabulary.txt`), multi-provider free-tier LLM router (HTTP/2 pooling, 600 ms hedging, shared `filelock` quota tracking), and `promptcore.desktop` (Win32 keys/process/elevation, single-thread Tk overlay/dialogs, runtime/watchdog, comment-preserving YAML I/O). |
+| [`Text-improvement/`](Text-improvement/) | **TextPrompt AI** (`textprompt`) | Global hotkey selection capture, local SymSpell typo + language guard (safe `symspell.json` cache), fast-path local refinement, in-place paste, clipboard restoration, and 1-step Undo. |
+| [`Speech-to-text/`](Speech-to-text/) | **VoicePrompt AI** (`voiceprompt`) | Push-to-Talk (`Ctrl+Win` hold) & Toggle recording, ONNX Silero VAD v5.1.2 silence trimming, Groq Whisper Turbo / Gemini Audio / optional local `faster-whisper` STT, incremental long-dictation transcription, and auto-paste. |
+| [`launch-video/`](launch-video/) | Launch Video v5 Pipeline | Deterministic 1080×1920 @ 60fps HTML/SVG + Playwright + FFmpeg renderer and Node.js 48 kHz procedural soundtrack generator (rendered `.mp4` files are excluded from Git and built locally or attached to Releases). |
+| [`PROJECT_EXPLAINED.md`](PROJECT_EXPLAINED.md) | Deep Technical Walkthrough | Beginner-friendly end-to-end walkthrough of the entire Affiner suite (`TextPrompt AI`, `VoicePrompt AI`, `promptcore`, `promptcore.desktop`, and `launch-video`). |
 
 ---
 

@@ -11,18 +11,20 @@ It shares its core engine (**`promptcore`**), API keys (Windows Credential Manag
 ### Prerequisites
 - Windows 10 or Windows 11
 - Working microphone
-- Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) (automatically installed by `setup.ps1` if missing)
+- Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) (`setup.ps1` prompts for confirmation before installing `uv` if missing)
 
 ### One-Command Setup
 From PowerShell inside `Speech-to-text/`:
 
 ```powershell
-# Default Cloud STT setup (zero local model downloads):
+# Default Cloud STT setup (downloads SHA-256-verified Silero VAD v5.1.2 ONNX into models/silero_vad.onnx):
 .\scripts\setup.ps1
 
 # Or include optional offline local faster-whisper (base.en / small.en int8):
 .\scripts\setup.ps1 -WithLocalSTT
 ```
+
+> **Custom Vocabulary:** `Speech-to-text/vocabulary.txt` is a lightweight user-override file layered automatically on top of the canonical base dictionary in `promptcore/promptcore/data/vocabulary.txt` (~225 tech terms & aliases). Edit it (or use **System Tray → Add Word to Vocabulary…**) to add custom terms without duplicating the built-in list.
 
 ### Verify STT & LLM Providers
 ```powershell

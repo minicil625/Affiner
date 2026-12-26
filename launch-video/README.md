@@ -34,5 +34,7 @@ Programmatic 1080×1920 (9:16) 60fps launch film rendered deterministically from
    - `--chrome /path/to/chrome` (or set `CHROME_PATH`) to use a specific Chromium/Chrome binary.
    - `--no-sandbox` when running inside a container without Chromium user-namespace sandboxing.
 
+> **Binary Artifacts & Git:** Rendered `.mp4` and `.wav` files are excluded from Git via `.gitignore` to keep the repository lightweight. Regenerate them deterministically with the commands above, or attach final release builds to GitHub Releases.
+
 ## Interactive Preview
 Open `affiner_launch_video_preview.html` directly in any modern browser (or via `python3 -m http.server`).

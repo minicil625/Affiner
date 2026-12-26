@@ -24,7 +24,12 @@ Write-Host "==========================================================" -Foregro
 
 # 1. Check for uv
 if (-not (Get-Command "uv" -ErrorAction SilentlyContinue)) {
-    Write-Host "[!] 'uv' is not installed. Installing uv via official installer..." -ForegroundColor Yellow
+    Write-Host "[!] 'uv' is not installed." -ForegroundColor Yellow
+    $answer = Read-Host "Download and run the official installer from https://astral.sh/uv/install.ps1? [y/N]"
+    if ($answer -notmatch "^(y|yes)$") {
+        Write-Host "Setup aborted. Install 'uv' manually (e.g. 'winget install --id=astral-sh.uv -e') and re-run setup.ps1." -ForegroundColor Red
+        exit 1
+    }
     irm https://astral.sh/uv/install.ps1 | iex
     $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 }

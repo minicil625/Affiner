@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from promptcore.vocab import Vocabulary
+from promptcore.vocab import DEFAULT_VOCAB_PATH, Vocabulary
 
 
 def test_vocab_loads_custom_file_and_aliases(tmp_path: Path) -> None:
@@ -26,6 +26,30 @@ def test_vocab_loads_custom_file_and_aliases(tmp_path: Path) -> None:
     assert vocab.get_canonical("postgres") == "PostgreSQL"
     assert vocab.get_canonical("FASTAPI") == "FastAPI"
     assert vocab.get_canonical("tailscale") == "Tailscale"
+
+
+def test_vocab_loads_canonical_base_and_layers_user_overrides(tmp_path: Path) -> None:
+    assert DEFAULT_VOCAB_PATH.exists()
+
+    base = Vocabulary.from_file()
+    assert base.get_canonical("keepassxc") == "KeePassXC"
+    assert base.get_canonical("symspellpy") == "symspellpy"
+    assert base.get_canonical("pytest") == "pytest"
+
+    override_file = tmp_path / "user_vocab.txt"
+    override_file.write_text(
+        "# User-only additions & overrides\n"
+        "MyInternalSDK\n"
+        "symspellpy => SymSpellPy\n",
+        encoding="utf-8",
+    )
+    layered = Vocabulary.from_file(override_file)
+
+    # Canonical terms remain available alongside user overrides
+    assert layered.get_canonical("keepassxc") == "KeePassXC"
+    assert layered.get_canonical("myinternalsdk") == "MyInternalSDK"
+    # User override takes precedence over the canonical base entry
+    assert layered.get_canonical("symspellpy") == "SymSpellPy"
 
 
 def test_vocab_hints_catches_collapsed_and_fuzzy_misspellings() -> None:

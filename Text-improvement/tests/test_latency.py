@@ -30,19 +30,18 @@ def _p95(values: list[float]) -> float:
     return s[idx]
 
 
-def test_mode1_fast_path_p95_latency_under_150ms() -> None:
+def test_mode1_fast_path_p95_latency_under_150ms(shared_typo_engine: TypoEngine) -> None:
     """
     Task 4.4 AC: Fast-path processing p95 < 0.15 s (150 ms).
     """
     vocab_path = Path(__file__).resolve().parent.parent / "vocabulary.txt"
     shorthand_path = Path(__file__).resolve().parent.parent / "shorthand.txt"
-    typo_engine = TypoEngine(lazy_load=False)
     engine = PromptEngine(
         settings=CoreSettings(),
         input_type="typed",
         vocab_path=vocab_path,
         shorthand_path=shorthand_path,
-        typo_hook=typo_engine.process_masked_text,
+        typo_hook=shared_typo_engine.process_masked_text,
     )
 
     samples = [
@@ -73,7 +72,10 @@ def test_mode1_fast_path_p95_latency_under_150ms() -> None:
     assert p95_s < 0.15, f"Expected fast-path p95 < 0.15s, got p50={p50_s:.4f}s p95={p95_s:.4f}s"
 
 
-def test_eval_suite_meets_all_phase4_accuracy_kpis(tmp_path: Path) -> None:
+def test_eval_suite_meets_all_phase4_accuracy_kpis(
+    tmp_path: Path,
+    shared_typo_engine: TypoEngine,
+) -> None:
     """
     Task 4.3 AC: Run the 150+ case evaluation suite and verify:
       - Mode 1 normalized accuracy >= 90%
@@ -85,10 +87,9 @@ def test_eval_suite_meets_all_phase4_accuracy_kpis(tmp_path: Path) -> None:
     """
     from scripts.run_eval import run_evaluation_suite
 
-    typo_engine = TypoEngine(lazy_load=False)
     summary = run_evaluation_suite(
         live=False,
-        typo_hook=typo_engine.process_masked_text,
+        typo_hook=shared_typo_engine.process_masked_text,
         usage_dir=tmp_path,
     )
 

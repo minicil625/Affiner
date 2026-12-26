@@ -37,6 +37,7 @@ symspell.json
 recorded_responses/
 
 # Launch video temporary render artifacts
+launch-video/*.mp4
 launch-video/*.wav
 launch-video/chunks_*/
 launch-video/contact_frames_*/

@@ -12,11 +12,13 @@ from typing import Final
 from rapidfuzz import fuzz
 
 WORD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9+#._/-]+")
+DEFAULT_VOCAB_PATH: Final[Path] = Path(__file__).resolve().parent / "data" / "vocabulary.txt"
 
 
 class Vocabulary:
     """
-    Manages technical terms and alias -> Canonical mappings from `vocabulary.txt`.
+    Manages technical terms and alias -> Canonical mappings from the canonical
+    `promptcore/data/vocabulary.txt` base dictionary plus optional per-app user overrides.
     Used by:
       1. `rules/capitalization.py` for deterministic casing
       2. `vocab.hints(text)` for exact + fuzzy `<vocabulary>` hints in the LLM user message
@@ -59,24 +61,25 @@ class Vocabulary:
         for part in re.findall(r"[A-Za-z0-9]+", low_canon):
             self.known_words.add(part)
 
-    @classmethod
-    def from_file(cls, path: Path | str | None = None) -> Vocabulary:
-        vocab = cls(_DEFAULT_BUILTIN_VOCAB)
-        if path is None:
-            return vocab
-        file_path = Path(path)
+    def _merge_file(self, file_path: Path) -> None:
         if not file_path.exists():
-            return vocab
-
+            return
         for raw_line in file_path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
             if "=>" in line:
                 left, right = line.split("=>", 1)
-                vocab.add_entry(left.strip(), right.strip())
+                self.add_entry(left.strip(), right.strip())
             else:
-                vocab.add_entry(line, line)
+                self.add_entry(line, line)
+
+    @classmethod
+    def from_file(cls, path: Path | str | None = None) -> Vocabulary:
+        vocab = cls(_DEFAULT_BUILTIN_VOCAB)
+        vocab._merge_file(DEFAULT_VOCAB_PATH)
+        if path is not None:
+            vocab._merge_file(Path(path))
         return vocab
 
     def is_vocab_term(self, text: str) -> bool:

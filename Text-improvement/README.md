@@ -10,7 +10,7 @@ It shares its core engine (**`promptcore`**), API keys (Windows Credential Manag
 
 ### Prerequisites
 - Windows 10 or Windows 11
-- Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) (automatically installed by `setup.ps1` if missing)
+- Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) (`setup.ps1` prompts for confirmation before installing `uv` if missing)
 
 ### One-Command Setup
 From PowerShell inside `Text-improvement/`:
@@ -21,7 +21,7 @@ From PowerShell inside `Text-improvement/`:
 
 This script:
 1. Syncs the `uv` workspace (linking `../promptcore` as an editable dependency).
-2. Downloads the MIT SymSpell English frequency dictionary into `data/`.
+2. Downloads the MIT SymSpell English frequency dictionary into `data/` (cached safely as `symspell.json` on first run—never pickle).
 3. Launches an interactive wizard to store your free API keys in Windows Credential Manager under service **`PromptCore`**.
 
 ### Verify Providers & Measure Your Network Latency
@@ -135,7 +135,7 @@ Converts natural language requests into a schema-validated JSON specification (`
 
 Edit `vocabulary.txt` or `shorthand.txt` (or use **System Tray → Add Word to Vocabulary…**). `watchdog` hot-reloads changes immediately without restarting:
 
-- **`vocabulary.txt`:** Add canonical terms (`Tailscale`) or alias mappings (`pg => PostgreSQL`).
+- **`vocabulary.txt`:** Lightweight user-override file layered automatically on top of the canonical ~225-term base dictionary in `promptcore/promptcore/data/vocabulary.txt`. Add custom terms (`Tailscale`) or alias mappings (`pg => PostgreSQL`) without duplicating the built-in list.
 - **`shorthand.txt`:** Add whole-word typed abbreviations (`lgtm => looks good to me`).
 
 ---

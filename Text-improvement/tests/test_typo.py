@@ -11,14 +11,7 @@ from promptcore.vocab import Vocabulary
 from textprompt.typo import TypoEngine
 
 
-def _make_engine(tmp_path: Path | None = None) -> TypoEngine:
-    vocab_file = Path(__file__).resolve().parent.parent / "vocabulary.txt"
-    vocab = Vocabulary.from_file(vocab_file)
-    pickle_path = (tmp_path / "symspell.pkl") if tmp_path else None
-    return TypoEngine(vocab=vocab, lazy_load=False, pickle_cache_path=pickle_path)
-
-
-def test_full_pipeline_with_symspell_headline_ac() -> None:
+def test_full_pipeline_with_symspell_headline_ac(shared_typo_engine: TypoEngine) -> None:
     """
     Task 2.2 + 2.3 headline AC:
     "um pls fix teh bug in app dot py thx" -> "Please fix the bug in app.py, thanks."
@@ -26,23 +19,21 @@ def test_full_pipeline_with_symspell_headline_ac() -> None:
     vocab_file = Path(__file__).resolve().parent.parent / "vocabulary.txt"
     shorthand_file = Path(__file__).resolve().parent.parent / "shorthand.txt"
     pipeline = RulePipeline.from_paths(vocab_file, shorthand_file, input_type="typed")
-    typo_engine = _make_engine()
 
     res = pipeline.run(
         "um pls fix teh bug in app dot py thx",
-        typo_hook=typo_engine.process_masked_text,
+        typo_hook=shared_typo_engine.process_masked_text,
     )
     assert res.text == "Please fix the bug in app.py, thanks."
     assert res.signals.can_take_fast_path() is True
 
 
-def test_vocabulary_and_protected_spans_are_never_corrupted() -> None:
-    typo_engine = _make_engine()
+def test_vocabulary_and_protected_spans_are_never_corrupted(shared_typo_engine: TypoEngine) -> None:
     vocab_file = Path(__file__).resolve().parent.parent / "vocabulary.txt"
     pipeline = RulePipeline.from_paths(vocab_file, input_type="typed")
 
     raw = "use fastapi with pydantic, symspellpy, rapidfuzz, and `custom_var_xyz` in app.py"
-    res = pipeline.run(raw, typo_hook=typo_engine.process_masked_text)
+    res = pipeline.run(raw, typo_hook=shared_typo_engine.process_masked_text)
     assert "FastAPI" in res.text
     assert "Pydantic" in res.text
     assert "symspellpy" in res.text
@@ -52,16 +43,15 @@ def test_vocabulary_and_protected_spans_are_never_corrupted() -> None:
     assert res.signals.unresolved_typos == 0
 
 
-def test_language_guard_skips_non_english_input() -> None:
+def test_language_guard_skips_non_english_input(shared_typo_engine: TypoEngine) -> None:
     """
     Task 2.3 AC: If > 40% of words aren't English (e.g. Indonesian), SymSpell and
     English shorthand rules are skipped and `non_english=True` is set.
     """
-    typo_engine = _make_engine()
     pipeline = RulePipeline(input_type="typed")
 
     indonesian_input = "tolong perbaiki kesalahan pada fungsi autentikasi pengguna sekarang"
-    res = pipeline.run(indonesian_input, typo_hook=typo_engine.process_masked_text)
+    res = pipeline.run(indonesian_input, typo_hook=shared_typo_engine.process_masked_text)
 
     assert res.signals.non_english is True
     assert res.signals.can_take_fast_path() is False
@@ -70,15 +60,22 @@ def test_language_guard_skips_non_english_input() -> None:
     assert "perbaiki" in res.text.lower()
 
 
-def test_synthetic_typo_set_accuracy_over_95_percent(tmp_path: Path) -> None:
+def test_synthetic_typo_set_accuracy_over_95_percent(
+    shared_typo_engine: TypoEngine,
+    shared_symspell_cache_path: Path,
+) -> None:
     """
-    Task 2.3 AC: >= 95% of synthetic typos corrected, pickle cache works cleanly.
+    Task 2.3 AC: >= 95% of synthetic typos corrected, JSON cache hydrates cleanly.
     """
-    _make_engine(tmp_path)
-    assert (tmp_path / "symspell.json").exists()
+    assert shared_symspell_cache_path.exists()
 
-    # Reload from JSON cache to verify safe cache round-trip
-    cached_engine = _make_engine(tmp_path)
+    # Reload from the session JSON cache to verify safe cache hydration round-trip
+    vocab_file = Path(__file__).resolve().parent.parent / "vocabulary.txt"
+    cached_engine = TypoEngine(
+        vocab=Vocabulary.from_file(vocab_file),
+        lazy_load=False,
+        pickle_cache_path=shared_symspell_cache_path,
+    )
 
     typo_pairs = [
         ("teh", "the"),
@@ -126,11 +123,14 @@ def test_synthetic_typo_set_accuracy_over_95_percent(tmp_path: Path) -> None:
 def test_typo_engine_uses_safe_json_cache_instead_of_pickle(tmp_path: Path) -> None:
     import json
 
+    mini_dict = tmp_path / "mini_freq.txt"
+    mini_dict.write_text("connection 310000000\nmessage 420000000\n", encoding="utf-8")
+
     legacy_pkl_path = tmp_path / "symspell.pkl"
     # Even if a legacy .pkl path is passed, TypoEngine writes a pure .json sibling and never unpickles
     legacy_pkl_path.write_bytes(b"NOT_A_PICKLE_AND_NEVER_LOADED")
 
-    TypoEngine(lazy_load=False, pickle_cache_path=legacy_pkl_path)
+    TypoEngine(dictionary_path=mini_dict, lazy_load=False, pickle_cache_path=legacy_pkl_path)
     json_cache = tmp_path / "symspell.json"
     assert json_cache.exists()
     data = json.loads(json_cache.read_text(encoding="utf-8"))
@@ -138,6 +138,6 @@ def test_typo_engine_uses_safe_json_cache_instead_of_pickle(tmp_path: Path) -> N
     assert "connection" in data["words"]
 
     # Second instance hydrates cleanly from JSON cache and corrects typos identically
-    e2 = TypoEngine(lazy_load=False, pickle_cache_path=legacy_pkl_path)
+    e2 = TypoEngine(dictionary_path=mini_dict, lazy_load=False, pickle_cache_path=legacy_pkl_path)
     out, _ = e2.process_masked_text("fix teh conection bug")
     assert out == "fix the connection bug"
