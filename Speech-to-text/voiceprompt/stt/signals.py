@@ -13,6 +13,7 @@ import re
 from typing import Final
 
 from promptcore.signals import FastPathSignals
+
 from voiceprompt.stt.base import TranscriptResult
 
 # Spoken / mis-heard phonetic patterns that should trigger LLM refinement in Mode 1

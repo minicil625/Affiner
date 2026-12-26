@@ -10,7 +10,7 @@ import json
 import logging
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 def _utc_day_str(now_ts: float | None = None) -> str:
-    dt = datetime.fromtimestamp(now_ts if now_ts is not None else time.time(), tz=timezone.utc)
+    dt = datetime.fromtimestamp(now_ts if now_ts is not None else time.time(), tz=UTC)
     return dt.strftime("%Y-%m-%d")
 
 

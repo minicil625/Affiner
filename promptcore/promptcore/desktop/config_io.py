@@ -5,6 +5,7 @@ and debounced `watchdog` hot-reloading (including `on_moved` for atomic-save edi
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -77,10 +78,8 @@ def resolve_user_config_dir(
         if not target.exists():
             for candidate_src in (project_root / fname, bundle_dir / fname):
                 if candidate_src.exists():
-                    try:
+                    with contextlib.suppress(OSError):
                         shutil.copy2(candidate_src, target)
-                    except OSError:
-                        pass
                     break
     return user_dir
 
@@ -116,10 +115,8 @@ def _atomic_write_text(path: Path, content: str) -> None:
         os.replace(tmp_path, path)
     except Exception:
         if tmp_path is not None:
-            try:
+            with contextlib.suppress(OSError):
                 tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
         raise
 
 
@@ -306,14 +303,10 @@ class ConfigWatcher:
 
     def stop(self) -> None:
         if self._handler is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._handler.cancel_all()
-            except Exception:
-                pass
         if self._observer is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._observer.stop()
                 self._observer.join(timeout=1.5)
-            except Exception:
-                pass
             self._observer = None

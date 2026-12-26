@@ -172,9 +172,7 @@ def _is_safe_contextual_shorthand(text: str, match: re.Match[str], low: str) -> 
             return False
         if boundary_char in ("^", ".", "!", "?", ";", ":", ",", "-", "(", "[") or not prev_w:
             return True
-        if prev_w in _LETS_CLAUSE_OPENERS:
-            return True
-        return False
+        return prev_w in _LETS_CLAUSE_OPENERS
 
     if low == "r":
         # Never expand uppercase `R` (the R programming language) unless the entire sentence is uppercase
@@ -182,15 +180,11 @@ def _is_safe_contextual_shorthand(text: str, match: re.Match[str], low: str) -> 
             return False
         if prev_w in _R_PREPOSITIONS:
             return False
-        if prev_w in _R_PRONOUN_CONTEXT or next_w in _R_PRONOUN_CONTEXT:
-            return True
-        return False
+        return bool(prev_w in _R_PRONOUN_CONTEXT or next_w in _R_PRONOUN_CONTEXT)
 
     if low == "u":
         # Only expand lowercase `u` (never uppercase `U` which is often a generic type parameter or unit)
-        if word == "U":
-            return False
-        return True
+        return word != "U"
 
     return True
 
@@ -253,10 +247,12 @@ def expand_shorthand(
             rf"(?:(?<=^)|(?<=[\s(\[\"']))({re.escape(special)})(?=\s|$|[.,;!?)\"'])",
             re.IGNORECASE,
         )
-        out = pattern.sub(
-            lambda m, rep=shorthand_map[special]: _apply_case(m.group(1), rep),
-            out,
-        )
+        rep = shorthand_map[special]
+
+        def _replace_special(match: re.Match[str], replacement: str = rep) -> str:
+            return _apply_case(match.group(1), replacement)
+
+        out = pattern.sub(_replace_special, out)
 
     # 2. Whole-word token expansion (ignoring tokens adjacent to `⟦`, `⟧`, `/`, `.`, `-`, `_`)
     word_pattern = re.compile(r"(?<![A-Za-z0-9_/.@-])\b([A-Za-z0-9']+)\b(?![A-Za-z0-9_/.@-])")

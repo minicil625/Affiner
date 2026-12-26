@@ -215,8 +215,8 @@ def test_tray_app_flash_timer_cancels_and_reverts_to_offline(tmp_path: Path) -> 
     tray = TrayApp(
         get_active_mode=lambda: "clean_only",
         set_active_mode=lambda _: None,
-        get_last_telemetry=lambda: {},
-        get_daily_usage=lambda: {},
+        get_last_telemetry=dict,
+        get_daily_usage=dict,
         get_privacy_flags=lambda: (cloud_enabled["val"], False),
         toggle_allow_cloud=lambda: None,
         toggle_exclude_training=lambda: None,
@@ -270,3 +270,114 @@ def test_textprompt_window_change_resets_tray_state_from_refining(
     assert res is not None
     assert orch.tray._state == "offline"
     orch.stop()
+
+
+def test_back_to_back_trigger_cancels_pending_restore_timer_and_preserves_original_backup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from promptcore.desktop import win32_process as wp
+
+    restored: list[ClipboardBackup] = []
+    seq = {"val": 50}
+    backup_calls = {"count": 0}
+
+    monkeypatch.setattr(injector_mod, "write_clipboard_unicode_text", lambda _t: True)
+    monkeypatch.setattr(injector_mod, "get_foreground_window_info", lambda: (777, "notepad.exe", False))
+    monkeypatch.setattr(injector_mod, "release_modifiers", lambda **_: None)
+    monkeypatch.setattr(injector_mod, "send_shortcut", lambda _s: None)
+    monkeypatch.setattr(injector_mod, "get_clipboard_sequence_number", lambda: seq["val"])
+    monkeypatch.setattr(injector_mod, "restore_clipboard", lambda b: restored.append(b) or True)
+
+    settings = AppSettings()
+    settings.paste.restore_clipboard = True
+    settings.paste.restore_delay_ms = 250
+    original_backup = ClipboardBackup(formats={13: "original-user-clipboard"})
+
+    # Trigger 1 pastes and schedules a 250ms delayed restore
+    pasted, _ = replace_selection(
+        text="Output 1",
+        backup=original_backup,
+        target_hwnd=777,
+        process_name="notepad.exe",
+        settings=settings,
+        sync_restore=False,
+    )
+    assert pasted is True
+    assert original_backup.seq_after_paste == 50
+
+    # Trigger 2 starts capture within 250ms while seq is still 50
+    monkeypatch.setattr(capture_mod, "get_foreground_window_info", lambda: (777, "notepad.exe", False))
+    monkeypatch.setattr(capture_mod, "backup_clipboard", lambda mode="all": backup_calls.__setitem__("count", backup_calls["count"] + 1) or ClipboardBackup())
+    monkeypatch.setattr(capture_mod, "release_modifiers", lambda **_: None)
+    monkeypatch.setattr(capture_mod, "get_clipboard_sequence_number", lambda: seq["val"])
+    monkeypatch.setattr(capture_mod, "send_shortcut", lambda _s: seq.__setitem__("val", seq["val"] + 1))
+    monkeypatch.setattr(capture_mod, "read_clipboard_unicode_text", lambda: "second selection")
+
+    cap2 = capture_selection(settings)
+    assert cap2.text == "second selection"
+    # Carried forward original backup without overwriting with Trigger 1's output
+    assert cap2.backup is original_backup
+    assert backup_calls["count"] == 0
+
+    # Wait past Trigger 1's 250ms deadline: Trigger 1's timer was cancelled and must NOT fire
+    time.sleep(0.32)
+    assert restored == []
+    wp.cancel_pending_clipboard_restore()
+
+
+def test_clipboard_backup_preserves_hdrop_and_synthesized_dib_for_bitmap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from promptcore.desktop import win32_process as wp
+
+    class _FakeWin32Clipboard:
+        def __init__(self) -> None:
+            self._formats = [wp.CF_BITMAP, wp.CF_HDROP]
+            self.written: dict[int, object] = {}
+
+        def EnumClipboardFormats(self, fmt: int) -> int:
+            if fmt == 0:
+                return self._formats[0]
+            idx = self._formats.index(fmt)
+            return self._formats[idx + 1] if idx + 1 < len(self._formats) else 0
+
+        def GetClipboardData(self, fmt: int) -> object:
+            if fmt == wp.CF_HDROP:
+                return (r"C:\Temp\a.txt", r"C:\Temp\b.png")
+            if fmt == wp.CF_DIB:
+                return b"FAKE_DIB_HEADER_AND_PIXELS"
+            raise KeyError(fmt)
+
+        def EmptyClipboard(self) -> None:
+            self.written.clear()
+
+        def SetClipboardData(self, fmt: int, data: object) -> None:
+            self.written[fmt] = data
+
+        def CloseClipboard(self) -> None:
+            return None
+
+    fake_cb = _FakeWin32Clipboard()
+    monkeypatch.setattr(wp, "IS_WINDOWS", True)
+    monkeypatch.setattr(wp, "win32clipboard", fake_cb, raising=False)
+    monkeypatch.setattr(wp, "open_clipboard_with_retry", lambda **_: True)
+    monkeypatch.setattr(wp, "get_clipboard_sequence_number", lambda: 10)
+
+    backup = wp.backup_clipboard(mode="all")
+    assert wp.CF_HDROP in backup.formats
+    assert wp.CF_DIB in backup.formats
+    assert backup.formats[wp.CF_DIB] == b"FAKE_DIB_HEADER_AND_PIXELS"
+
+    hdrop_payload = backup.formats[wp.CF_HDROP]
+    assert isinstance(hdrop_payload, bytes)
+    expected = wp.build_hdrop_bytes((r"C:\Temp\a.txt", r"C:\Temp\b.png"))
+    assert hdrop_payload == expected
+
+    # Simulate paste changing sequence number, then restore
+    backup.seq_after_paste = 11
+    monkeypatch.setattr(wp, "get_clipboard_sequence_number", lambda: 11)
+    assert wp.restore_clipboard(backup) is True
+    assert fake_cb.written[wp.CF_HDROP] == expected
+    assert fake_cb.written[wp.CF_DIB] == b"FAKE_DIB_HEADER_AND_PIXELS"

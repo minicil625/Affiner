@@ -49,7 +49,7 @@ def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
     sorted_vals = sorted(values)
-    idx = min(len(sorted_vals) - 1, max(0, int(round((pct / 100.0) * (len(sorted_vals) - 1)))))
+    idx = min(len(sorted_vals) - 1, max(0, round((pct / 100.0) * (len(sorted_vals) - 1))))
     return sorted_vals[idx]
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from promptcore.rules.pipeline import RulePipeline
 from promptcore.vocab import Vocabulary
+
 from textprompt.typo import TypoEngine
 
 

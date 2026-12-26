@@ -14,7 +14,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
-from promptcore.desktop.win32_process import write_clipboard_unicode_text
+from promptcore.desktop.win32_process import (
+    cancel_pending_clipboard_restore,
+    schedule_clipboard_restore,
+    write_clipboard_unicode_text,
+)
+
 from textprompt.config import AppSettings
 from textprompt.keys import release_modifiers, send_shortcut
 from textprompt.text_capture import (
@@ -117,13 +122,16 @@ def replace_selection(
     if settings.paste.restore_clipboard:
         delay_s = settings.paste.restore_delay_ms / 1000.0
         if sync_restore:
+            cancel_pending_clipboard_restore()
             time.sleep(delay_s)
             restore_clipboard(backup)
         else:
-            timer = threading.Timer(delay_s, restore_clipboard, args=(backup,))
-            timer.daemon = True
-            timer.name = "clipboard-restore"
-            timer.start()
+            schedule_clipboard_restore(
+                backup,
+                delay_s,
+                name="clipboard-restore",
+                restore_fn=restore_clipboard,
+            )
 
     return True, elapsed_ms
 
@@ -156,8 +164,8 @@ def perform_undo(
             win32gui.SetForegroundWindow(record.hwnd)
             time.sleep(0.025)
             cur_hwnd, proc_name, _ = get_foreground_window_info()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not refocus undo target window %s: %s", record.hwnd, exc)
 
     if record.hwnd and cur_hwnd != record.hwnd:
         write_clipboard_unicode_text(record.original_text)

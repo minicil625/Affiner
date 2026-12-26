@@ -5,6 +5,7 @@ Reuses TLS sessions across triggers to save 100-300 ms per call.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -138,8 +139,6 @@ class ConnectionManager:
     def close_all(self) -> None:
         with self._lock:
             for client in self._clients.values():
-                try:
+                with contextlib.suppress(Exception):
                     client.close()
-                except Exception:
-                    pass
             self._clients.clear()

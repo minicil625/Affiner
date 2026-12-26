@@ -6,25 +6,27 @@ and delayed clipboard restoration for VoicePrompt AI (Task 1.5, Task 6.1).
 from __future__ import annotations
 
 import logging
-import threading
 import time
 from collections.abc import Callable
 
 from promptcore.desktop.win32_process import (
+    _SKIP_RAW_FORMATS,
     CF_UNICODETEXT,
     IS_WINDOWS,
     ClipboardBackup,
-    _SKIP_RAW_FORMATS,
     backup_clipboard,
+    cancel_pending_clipboard_restore,
     get_clipboard_sequence_number,
     get_foreground_window_info,
     is_current_process_elevated,
-    is_process_elevated as _is_process_elevated,
-    open_clipboard_with_retry as _open_clipboard_with_retry,
-    query_process_name_win32 as _query_process_name_win32,
     restore_clipboard,
+    schedule_clipboard_restore,
     write_clipboard_unicode_text,
 )
+from promptcore.desktop.win32_process import is_process_elevated as _is_process_elevated
+from promptcore.desktop.win32_process import open_clipboard_with_retry as _open_clipboard_with_retry
+from promptcore.desktop.win32_process import query_process_name_win32 as _query_process_name_win32
+
 from voiceprompt.config import AppSettings
 from voiceprompt.keys import release_modifiers, send_shortcut
 
@@ -47,7 +49,17 @@ def inject_text(
     Returns `(pasted_ok, paste_ms)`.
     """
     t0 = time.perf_counter()
-    backup = backup_clipboard()
+    pending_backup = cancel_pending_clipboard_restore()
+    if (
+        pending_backup is not None
+        and pending_backup.backup_ok
+        and pending_backup.seq_after_paste is not None
+        and get_clipboard_sequence_number() == pending_backup.seq_after_paste
+    ):
+        pending_backup.seq_after_paste = None
+        backup = pending_backup
+    else:
+        backup = backup_clipboard()
 
     if not write_clipboard_unicode_text(text):
         restore_clipboard(backup)
@@ -73,10 +85,12 @@ def inject_text(
 
     if settings.paste.restore_clipboard:
         delay_s = settings.paste.restore_delay_ms / 1000.0
-        timer = threading.Timer(delay_s, restore_clipboard, args=(backup,))
-        timer.daemon = True
-        timer.name = "voice-clipboard-restore"
-        timer.start()
+        schedule_clipboard_restore(
+            backup,
+            delay_s,
+            name="voice-clipboard-restore",
+            restore_fn=restore_clipboard,
+        )
 
     return True, elapsed_ms
 
@@ -84,8 +98,8 @@ def inject_text(
 __all__ = [
     "CF_UNICODETEXT",
     "IS_WINDOWS",
-    "ClipboardBackup",
     "_SKIP_RAW_FORMATS",
+    "ClipboardBackup",
     "_is_process_elevated",
     "_open_clipboard_with_retry",
     "_query_process_name_win32",

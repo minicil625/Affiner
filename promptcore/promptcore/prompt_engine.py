@@ -521,9 +521,7 @@ class PromptEngine:
             for m in PLACEHOLDER_RE.findall(parsed.enhanced):
                 if int(m) >= len(pipe_res.spans):
                     return False
-            if parsed.clean and not verify(parsed.clean, pipe_res.spans):
-                return False
-            return True
+            return not (parsed.clean and not verify(parsed.clean, pipe_res.spans))
 
         try:
             llm_res = self.router.route(

@@ -6,6 +6,7 @@ non-blocking Tkinter vocabulary/API-key dialogs, and background API-key verifica
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import subprocess
@@ -17,7 +18,8 @@ from typing import Any, Final
 
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
-from promptcore.secrets import KNOWN_PROVIDERS, delete_key, get as get_secret, set_key
+from promptcore.secrets import KNOWN_PROVIDERS, delete_key, set_key
+from promptcore.secrets import get as get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -73,10 +75,8 @@ def set_start_with_windows(
                     cmd = f'"{sys.executable}" -m {module_name}'
                 winreg.SetValueEx(key, app_reg_name, 0, winreg.REG_SZ, cmd)
             else:
-                try:
+                with contextlib.suppress(OSError):
                     winreg.DeleteValue(key, app_reg_name)
-                except OSError:
-                    pass
         return True
     except OSError as exc:
         logger.warning("Failed to update Windows startup registry key (%s): %s", app_reg_name, exc)

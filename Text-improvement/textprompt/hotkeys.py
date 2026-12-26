@@ -6,6 +6,7 @@ Consumes the shortcut at the OS level with 0% idle CPU.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import threading
@@ -23,10 +24,11 @@ from promptcore.desktop.win32_keys import (
     MOD_WIN,
     WM_HOTKEY,
     WM_QUIT,
-    check_altgr_conflicts as _shared_check_altgr_conflicts,
     shortcut_to_pynput_format,
     shortcut_to_win32_modifiers_and_vk,
 )
+from promptcore.desktop.win32_keys import check_altgr_conflicts as _shared_check_altgr_conflicts
+
 from textprompt.config import HotkeysConfig
 
 logger = logging.getLogger(__name__)
@@ -130,7 +132,7 @@ class HotkeyManager:
                 self._loop_ready.wait(timeout=0.5)
             tid = self._thread_id
             if tid is not None:
-                try:
+                with contextlib.suppress(Exception):
                     from ctypes import wintypes
 
                     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -142,13 +144,9 @@ class HotkeyManager:
                     ]
                     user32.PostThreadMessageW.restype = wintypes.BOOL
                     user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
-                except Exception:
-                    pass
         if self._pynput_listener is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._pynput_listener.stop()
-            except Exception:
-                pass
             self._pynput_listener = None
         if self._thread is not None:
             self._thread.join(timeout=1.5)
@@ -203,10 +201,8 @@ class HotkeyManager:
             warn_msg = f"Shortcut conflict on {failed_names}; using fallback listener"
             logger.warning(warn_msg)
             if self.on_warning:
-                try:
+                with contextlib.suppress(Exception):
                     self.on_warning(warn_msg)
-                except Exception:
-                    pass
             self._start_pynput_fallback(failed_entries)
 
         altgr_conflicts = check_altgr_conflicts(self.hotkeys_cfg)
@@ -217,10 +213,8 @@ class HotkeyManager:
             )
             logger.warning(altgr_msg)
             if self.on_warning:
-                try:
+                with contextlib.suppress(Exception):
                     self.on_warning("AltGr layout detected — check hotkeys in config.yaml")
-                except Exception:
-                    pass
 
         try:
             while not self._stop_event.is_set():
@@ -236,14 +230,13 @@ class HotkeyManager:
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
             for hk_id in registered_ids:
-                try:
+                with contextlib.suppress(Exception):
                     user32.UnregisterHotKey(None, hk_id)
-                except Exception:
-                    pass
 
     def _start_pynput_fallback(self, entries: list[tuple[int, str, str | None, str]]) -> None:
         try:
             from functools import partial
+
             from pynput import keyboard
 
             mapping: dict[str, Callable[[], None]] = {}

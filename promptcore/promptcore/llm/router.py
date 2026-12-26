@@ -12,6 +12,7 @@ Features:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -85,10 +86,8 @@ class LLMRouter:
     def _emit_notice(self, message: str) -> None:
         logger.warning("Router notice: %s", message)
         if self.on_notice:
-            try:
+            with contextlib.suppress(Exception):
                 self.on_notice(message)
-            except Exception:
-                pass
 
     def reset_state(self) -> None:
         """Clear auth disables, unavailable model flags, and cooldowns after config/key reload."""

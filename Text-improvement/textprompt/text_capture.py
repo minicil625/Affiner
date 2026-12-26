@@ -11,20 +11,22 @@ import time
 from dataclasses import dataclass
 
 from promptcore.desktop.win32_process import (
+    _SKIP_RAW_FORMATS,
     CF_UNICODETEXT,
     IS_WINDOWS,
     ClipboardBackup,
-    _SKIP_RAW_FORMATS,
     backup_clipboard,
+    cancel_pending_clipboard_restore,
     get_clipboard_sequence_number,
     get_foreground_window_info,
     is_current_process_elevated,
-    is_process_elevated as _is_process_elevated,
-    open_clipboard_with_retry as _open_clipboard_with_retry,
-    query_process_name_win32 as _query_process_name_win32,
     read_clipboard_unicode_text,
     restore_clipboard,
 )
+from promptcore.desktop.win32_process import is_process_elevated as _is_process_elevated
+from promptcore.desktop.win32_process import open_clipboard_with_retry as _open_clipboard_with_retry
+from promptcore.desktop.win32_process import query_process_name_win32 as _query_process_name_win32
+
 from textprompt.config import AppSettings
 from textprompt.keys import release_modifiers, send_shortcut
 
@@ -53,9 +55,21 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
     poll `GetClipboardSequenceNumber()` every 5 ms up to `copy_timeout_ms`, and read text.
     """
     t0 = time.perf_counter()
+    pending_backup = cancel_pending_clipboard_restore()
     hwnd, proc_name, requires_admin = get_foreground_window_info()
     local_only = settings.is_app_excluded(proc_name)
-    backup = backup_clipboard(mode=settings.capture.backup_formats)
+
+    if (
+        pending_backup is not None
+        and pending_backup.backup_ok
+        and pending_backup.seq_after_paste is not None
+        and get_clipboard_sequence_number() == pending_backup.seq_after_paste
+        and not (settings.capture.backup_formats == "all" and pending_backup.text_only)
+    ):
+        pending_backup.seq_after_paste = None
+        backup = pending_backup
+    else:
+        backup = backup_clipboard(mode=settings.capture.backup_formats)
 
     if requires_admin:
         elapsed = (time.perf_counter() - t0) * 1000.0
@@ -145,9 +159,9 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
 __all__ = [
     "CF_UNICODETEXT",
     "IS_WINDOWS",
+    "_SKIP_RAW_FORMATS",
     "CaptureResult",
     "ClipboardBackup",
-    "_SKIP_RAW_FORMATS",
     "_is_process_elevated",
     "_open_clipboard_with_retry",
     "_query_process_name_win32",

@@ -7,6 +7,7 @@ microphone disconnect or default-device change (Task 1.1, Task 1.4, Task 6.1).
 from __future__ import annotations
 
 import collections
+import contextlib
 import logging
 import threading
 import time
@@ -39,7 +40,7 @@ class AudioRecorder:
         self.on_level = on_level
         self.on_error = on_error
 
-        self._pre_roll_blocks = max(1, int(round(self.config.pre_roll_ms / BLOCK_DURATION_MS)))
+        self._pre_roll_blocks = max(1, round(self.config.pre_roll_ms / BLOCK_DURATION_MS))
         self._ring_buffer: collections.deque[np.ndarray] = collections.deque(
             maxlen=self._pre_roll_blocks
         )
@@ -60,7 +61,7 @@ class AudioRecorder:
     def update_config(self, new_config: RecordingConfig) -> None:
         device_changed = new_config.device != self.config.device
         self.config = new_config
-        self._pre_roll_blocks = max(1, int(round(self.config.pre_roll_ms / BLOCK_DURATION_MS)))
+        self._pre_roll_blocks = max(1, round(self.config.pre_roll_ms / BLOCK_DURATION_MS))
         with self._lock:
             self._ring_buffer = collections.deque(
                 self._ring_buffer,
@@ -76,11 +77,9 @@ class AudioRecorder:
         """Open (or reopen after device disconnect) the persistent 16 kHz InputStream (Task 6.1)."""
         with self._stream_lock:
             if self._stream is not None and self._stream_healthy:
-                try:
+                with contextlib.suppress(Exception):
                     if bool(self._stream.active):
                         return True
-                except Exception:
-                    pass
 
         return self.reopen_stream()
 
@@ -109,19 +108,15 @@ class AudioRecorder:
                 logger.warning("Could not open microphone stream: %s", exc)
                 on_error = self.on_error
         if on_error:
-            try:
+            with contextlib.suppress(Exception):
                 on_error("Microphone unavailable — check audio device")
-            except Exception:
-                pass
         return False
 
     def _close_stream_locked(self) -> None:
         if self._stream is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._stream.stop()
                 self._stream.close()
-            except Exception:
-                pass
             self._stream = None
         self._stream_healthy = False
 
@@ -161,10 +156,8 @@ class AudioRecorder:
         if is_rec and self.on_level is not None:
             rms = float(np.sqrt(np.mean(np.square(arr)) + 1e-12))
             level = min(1.0, rms * 8.0)
-            try:
+            with contextlib.suppress(Exception):
                 self.on_level(level)
-            except Exception:
-                pass
 
     def start(self, *, require_stream: bool = False) -> bool:
         """

@@ -5,6 +5,7 @@ asynchronously via `winsound.PlaySound(..., SND_ASYNC | SND_MEMORY)`.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import math
 import struct
@@ -54,13 +55,11 @@ class SoundPlayer:
     def _play_bytes(self, wav_bytes: bytes) -> None:
         if not self.enabled or not IS_WINDOWS:
             return
-        try:
+        with contextlib.suppress(Exception):
             winsound.PlaySound(
                 wav_bytes,
                 winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
             )
-        except Exception:
-            pass
 
     def play_record_start(self) -> None:
         """Crisp rising tone (523 Hz C5, 45 ms) when Push-to-Talk recording begins."""

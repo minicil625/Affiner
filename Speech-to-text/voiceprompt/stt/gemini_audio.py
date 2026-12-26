@@ -10,6 +10,7 @@ Gemini Flash-Lite audio STT backend & optional single-call multimodal refinement
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
 import time
@@ -17,17 +18,17 @@ from typing import Any, Final
 
 import httpx
 import numpy as np
-
 from promptcore.prompts.builder import ModeName, build_system_prompt
 from promptcore.prompts.schemas import extract_json_object
 from promptcore.secrets import get as get_secret
+
 from voiceprompt.stt.base import (
+    SingleCallResult,
     STTAuthError,
     STTError,
     STTRateLimitError,
     STTTimeoutError,
     STTUnavailableError,
-    SingleCallResult,
     TranscriptResult,
 )
 from voiceprompt.vad import SAMPLE_RATE, detect_audio_format, encode_flac
@@ -63,10 +64,8 @@ class GeminiAudioBackend:
         return bool(get_secret("gemini"))
 
     def close(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self._client.close()
-        except Exception:
-            pass
 
     def _post_generate_content(self, payload: dict[str, Any], timeout_s: float | None = None) -> tuple[dict[str, Any], dict[str, str], float]:
         api_key = get_secret("gemini")

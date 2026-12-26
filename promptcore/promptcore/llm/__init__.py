@@ -16,6 +16,7 @@ from promptcore.llm.base import (
 from promptcore.llm.providers import PRESETS, ProviderPreset, get_preset
 
 __all__ = [
+    "PRESETS",
     "LLMAuthError",
     "LLMBackend",
     "LLMError",
@@ -25,7 +26,6 @@ __all__ = [
     "LLMResult",
     "LLMServerError",
     "LLMTimeoutError",
-    "PRESETS",
     "ProviderPreset",
     "get_preset",
 ]

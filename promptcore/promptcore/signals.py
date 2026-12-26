@@ -65,7 +65,4 @@ class FastPathSignals:
         ):
             return False
 
-        if strictness == "balanced" and self.has_grammar_risk:
-            return False
-
-        return True
+        return not (strictness == "balanced" and self.has_grammar_risk)

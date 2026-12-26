@@ -209,7 +209,7 @@ class RecordedResponseBackend:
         return True
 
     def _cache_file(self, provider: str, model: str, system: str, user: str) -> Path:
-        digest = hashlib.sha1(f"{system}\n---\n{user}".encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha1(f"{system}\n---\n{user}".encode()).hexdigest()[:16]
         safe_model = re.sub(r"[^A-Za-z0-9_.-]+", "_", model)
         return self.cache_dir / f"{provider}__{safe_model}__{digest}.json"
 
@@ -398,7 +398,9 @@ def run_evaluation_suite(
 
             mode3_checks += 1
             res3 = engine.process(case.input, mode="structured_json")
-            try:
+            import contextlib
+
+            with contextlib.suppress(Exception):
                 parsed3 = StructuredPrompt.model_validate(extract_json_object(res3.output))
                 if parsed3.goal.strip():
                     mode3_valid += 1
@@ -406,8 +408,6 @@ def run_evaluation_suite(
                     exp_words = {w.lower() for w in re.findall(r"[A-Za-z0-9._/-]+", case.mode3_expected_goal)}
                     if exp_words:
                         mode3_overlaps.append(len(goal_words & exp_words) / len(exp_words))
-            except Exception:
-                pass
 
     total = len(cases)
     return EvalSummary(

@@ -3,7 +3,8 @@
 Programmatic 1080×1920 (9:16) 60fps launch film rendered deterministically from HTML/CSS/SVG + procedural 48 kHz Web Audio synthesis.
 
 ## Files
-- [`scene_v5.html`](scene_v5.html) — Deterministic animation canvas exposing `window.renderAt(t)` (and `postMessage` listener for preview iframe sync).
+- [`scene_v5.html`](scene_v5.html) — Deterministic animation canvas exposing `window.renderAt(t)` (and `postMessage` listener for preview iframe sync), with self-hosted `@font-face` WOFF2 typography.
+- [`fonts/`](fonts/) — Bundled SIL OFL WOFF2 fonts (`InterVariable`, `InterDisplay` 700/800, `EBGaramond-MediumItalic`, `JetBrainsMono` 500/600) for identical cross-machine rendering.
 - [`affiner_launch_video_preview.html`](affiner_launch_video_preview.html) — Self-contained interactive browser preview with scrubber, section jumps, and Web Audio cues (embeds `scene_v5.html` directly).
 - [`generate_audio_v5.mjs`](generate_audio_v5.mjs) — Node.js script that synthesizes the 48 kHz stereo `soundtrack_v5.wav`.
 - [`render.py`](render.py) — Playwright + FFmpeg parallel frame renderer and muxer.

@@ -19,16 +19,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Final
 
-from promptcore.desktop.runtime import (
-    KeyRedactingFormatter as KeyRedactingFormatter,
-    SingleInstanceLock as _SharedSingleInstanceLock,
-    setup_logging as _shared_setup_logging,
-)
+from promptcore.desktop.runtime import KeyRedactingFormatter
+from promptcore.desktop.runtime import SingleInstanceLock as _SharedSingleInstanceLock
+from promptcore.desktop.runtime import setup_logging as _shared_setup_logging
 from promptcore.prompt_engine import ProcessResult, PromptEngine
 from promptcore.prompts.builder import ModeName
 from promptcore.rules.shorthand import load_shorthand_file
 from promptcore.secrets import clear_cache as clear_secret_cache
 from promptcore.vocab import Vocabulary
+
 from textprompt.config import (
     AppSettings,
     ConfigWatcher,
@@ -420,8 +419,8 @@ class TextPromptOrchestrator:
                 else:
                     target_mode: ModeName = (event.mode or self.active_mode)  # type: ignore[assignment]
                     self.handle_trigger_once(target_mode)
-            except Exception as exc:
-                logger.exception("Unhandled error during trigger execution: %s", exc)
+            except Exception:
+                logger.exception("Unhandled error during trigger execution")
                 self.tray.set_state("error", flash_back_ms=1200)
                 self.sounds.play_error()
             finally:
@@ -431,8 +430,13 @@ class TextPromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting TextPrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
-        run_first_run_wizard_if_needed(force=False, on_saved=self.reload_all)
-        self.overlay.start()
+        self.overlay.start(wait_ready=True)
+        run_first_run_wizard_if_needed(
+            force=False,
+            on_saved=self.reload_all,
+            ui_runner=self.overlay.run_on_ui_thread,
+            wait=True,
+        )
         self.tray.start()
         self.watcher.start()
         self.hotkeys.start()
@@ -489,6 +493,14 @@ def main() -> int:
     finally:
         lock.release()
 
+
+__all__ = [
+    "KeyRedactingFormatter",
+    "SingleInstanceLock",
+    "TextPromptOrchestrator",
+    "main",
+    "setup_logging",
+]
 
 if __name__ == "__main__":
     raise SystemExit(main())

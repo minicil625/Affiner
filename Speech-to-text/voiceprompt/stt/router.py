@@ -5,16 +5,17 @@ post-STT hallucination guards, and shared `usage.json` recording (Task 1.3).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
 from collections.abc import Callable
 
 import numpy as np
-
 from promptcore.config import ProviderLimits
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.rate_limiter import RateLimiter
+
 from voiceprompt.config import AppSettings
 from voiceprompt.stt.base import (
     STTAuthError,
@@ -169,10 +170,8 @@ class STTRouter:
         for backend in self.backends.values():
             close_fn = getattr(backend, "close", None)
             if callable(close_fn):
-                try:
+                with contextlib.suppress(Exception):
                     close_fn()
-                except Exception:
-                    pass
 
     def get_candidates(self, force_local: bool = False) -> list[str]:
         """
@@ -214,9 +213,8 @@ class STTRouter:
                 if not self.rate_limiter.has_capacity(quota_key, estimated_tokens=50):
                     continue
                 candidates.append(norm)
-            elif norm == "local_light":
-                if backend.healthy():
-                    candidates.append(norm)
+            elif norm == "local_light" and backend.healthy():
+                candidates.append(norm)
 
         return candidates
 

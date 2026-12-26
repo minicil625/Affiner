@@ -146,9 +146,13 @@ def apply_capitalization_and_punctuation(
 
     # Determine whether `.` or `?` is appropriate
     first_alpha = re.sub(r"[^A-Za-z]", "", words[0]).lower() if words else ""
-    if first_alpha in _QUESTION_STARTERS and len(words) >= 3 and "please" not in out.lower():
+    if (
+        first_alpha in _QUESTION_STARTERS
+        and len(words) >= 3
+        and "please" not in out.lower()
+        and first_alpha in {"how", "what", "why", "when", "where", "who", "which", "is", "are", "does", "did"}
+    ):
         # Direct question like "how do I connect to PostgreSQL"
-        if first_alpha in {"how", "what", "why", "when", "where", "who", "which", "is", "are", "does", "did"}:
-            return out + "?"
+        return out + "?"
 
     return out + "."

@@ -18,8 +18,8 @@ import numpy as np
 
 from voiceprompt.config import get_voiceprompt_appdata_dir
 from voiceprompt.stt.base import (
-    STTUnavailableError,
     SegmentInfo,
+    STTUnavailableError,
     TranscriptResult,
     WordConfidence,
 )
@@ -141,6 +141,7 @@ class LocalWhisperBackend:
 
         if isinstance(audio, bytes):
             import io
+
             import soundfile as sf
 
             arr, sr = sf.read(io.BytesIO(audio), dtype="float32")

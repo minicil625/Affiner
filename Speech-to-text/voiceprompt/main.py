@@ -23,12 +23,9 @@ from pathlib import Path
 from typing import Final, Literal
 
 import numpy as np
-
-from promptcore.desktop.runtime import (
-    KeyRedactingFormatter as KeyRedactingFormatter,
-    SingleInstanceLock as _SharedSingleInstanceLock,
-    setup_logging as _shared_setup_logging,
-)
+from promptcore.desktop.runtime import KeyRedactingFormatter
+from promptcore.desktop.runtime import SingleInstanceLock as _SharedSingleInstanceLock
+from promptcore.desktop.runtime import setup_logging as _shared_setup_logging
 from promptcore.prompt_engine import (
     ProcessResult,
     PromptEngine,
@@ -46,6 +43,7 @@ from promptcore.prompts.schemas import (
 )
 from promptcore.secrets import clear_cache as clear_secret_cache
 from promptcore.vocab import Vocabulary
+
 from voiceprompt.audio_recorder import AudioRecorder
 from voiceprompt.config import (
     AppSettings,
@@ -930,8 +928,8 @@ class VoicePromptOrchestrator:
                     target_proc_name=job.target_proc_name,
                     target_local_only=job.target_local_only,
                 )
-            except Exception as exc:
-                logger.exception("Unhandled error during utterance processing: %s", exc)
+            except Exception:
+                logger.exception("Unhandled error during utterance processing")
                 self.tray.set_state("error", flash_back_ms=1200)
                 self.sounds.play_error()
             finally:
@@ -941,12 +939,14 @@ class VoicePromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting VoicePrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
+        self.overlay.start(wait_ready=True)
         run_first_run_wizard_if_needed(
             force=False,
             config_path=self.config_path,
             on_saved=self.reload_all,
+            ui_runner=self.overlay.run_on_ui_thread,
+            wait=True,
         )
-        self.overlay.start()
         self.tray.start()
         self.watcher.start()
         self.recorder.ensure_stream()
@@ -1008,6 +1008,16 @@ def main() -> int:
     finally:
         lock.release()
 
+
+__all__ = [
+    "IncrementalSegment",
+    "KeyRedactingFormatter",
+    "SingleInstanceLock",
+    "UtteranceJob",
+    "VoicePromptOrchestrator",
+    "main",
+    "setup_logging",
+]
 
 if __name__ == "__main__":
     raise SystemExit(main())

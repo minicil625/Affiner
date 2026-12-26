@@ -3,14 +3,14 @@ Speech-to-text backends, hallucination guards, confidence signal extraction, and
 """
 
 from voiceprompt.stt.base import (
+    SegmentInfo,
+    SingleCallResult,
     STTAuthError,
     STTBackend,
     STTError,
     STTRateLimitError,
     STTTimeoutError,
     STTUnavailableError,
-    SegmentInfo,
-    SingleCallResult,
     TranscriptResult,
     WordConfidence,
     build_vocab_prompt,

@@ -231,7 +231,4 @@ def verify(text: str, spans: list[str]) -> bool:
             nested_indices.add(int(m))
 
     required_top = [i for i in range(len(spans)) if i not in nested_indices]
-    if sorted(seen_top) != sorted(required_top):
-        return False
-
-    return True
+    return sorted(seen_top) == sorted(required_top)

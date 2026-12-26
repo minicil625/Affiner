@@ -177,10 +177,9 @@ def resolve_corrections(
         y_parts = raw_y.split()
         trailing_suffix = ""
         y_term = raw_y
-        if len(y_parts) == 2 and not vocabulary.is_vocab_term(raw_y):
-            if vocabulary.is_vocab_term(y_parts[0]):
-                y_term = y_parts[0]
-                trailing_suffix = " " + y_parts[1]
+        if len(y_parts) == 2 and not vocabulary.is_vocab_term(raw_y) and vocabulary.is_vocab_term(y_parts[0]):
+            y_term = y_parts[0]
+            trailing_suffix = " " + y_parts[1]
 
         x_is_vocab = vocabulary.is_vocab_term(x_term) or "⟦" in x_term
         y_is_vocab = vocabulary.is_vocab_term(y_term) or "⟦" in y_term

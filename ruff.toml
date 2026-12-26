@@ -1,0 +1,28 @@
+line-length = 100
+target-version = "py311"
+
+[lint]
+# Enforces Pyflakes, Bugbear, import sorting, pyupgrade, simplify, pie, implicit-str-concat,
+# logging-exception hygiene, useless re-export checks, silent try-except-pass/continue, and Ruff rules.
+# Note: BLE001 (broad `except Exception`) is intentionally not enabled because Windows desktop
+# Win32/Tkinter/tray/audio background loops must degrade gracefully rather than crash on driver/OS errors.
+select = [
+    "F",
+    "B",
+    "I",
+    "UP",
+    "SIM",
+    "PIE",
+    "ISC",
+    "TRY401",
+    "PLC0414",
+    "S110",
+    "S112",
+    "RUF",
+]
+ignore = [
+    "RUF001", # Intentional Unicode symbols (⟦n⟧ placeholders, en/em dashes, arrows) in strings
+    "RUF002", # Intentional Unicode symbols in docstrings
+    "RUF003", # Intentional Unicode symbols in comments
+    "SIM108", # Keep explicit multi-line if/else where clearer than nested ternaries
+]

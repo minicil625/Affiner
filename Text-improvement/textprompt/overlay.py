@@ -16,10 +16,10 @@ from promptcore.desktop.overlay import (
     WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST,
     WS_EX_TRANSPARENT,
-    StatusOverlay as _BaseStatusOverlay,
     get_caret_screen_position,
     get_monitor_work_area,
 )
+from promptcore.desktop.overlay import StatusOverlay as _BaseStatusOverlay
 
 
 class StatusOverlay(_BaseStatusOverlay):

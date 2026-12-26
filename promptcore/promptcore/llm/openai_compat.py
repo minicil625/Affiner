@@ -10,6 +10,7 @@ Supports:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import threading
@@ -124,10 +125,8 @@ class OpenAICompatibleBackend:
 
         headers = {k.lower(): v for k, v in resp.headers.items()}
         body_preview = ""
-        try:
+        with contextlib.suppress(Exception):
             body_preview = resp.text[:300]
-        except Exception:
-            pass
 
         if status == 429:
             retry_raw = headers.get("retry-after", "60")

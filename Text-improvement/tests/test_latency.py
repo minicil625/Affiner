@@ -9,15 +9,16 @@ Task 0.4 & Task 4.4 — Latency regression suite and Notepad `pywinauto` timing 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import statistics
 import time
 from pathlib import Path
 
 import pytest
-
 from promptcore.config import CoreSettings
 from promptcore.prompt_engine import PromptEngine
+
 from textprompt.config import AppSettings
 from textprompt.typo import TypoEngine
 
@@ -26,7 +27,7 @@ def _p95(values: list[float]) -> float:
     if not values:
         return 0.0
     s = sorted(values)
-    idx = min(len(s) - 1, int(round(0.95 * (len(s) - 1))))
+    idx = min(len(s) - 1, round(0.95 * (len(s) - 1)))
     return s[idx]
 
 
@@ -148,10 +149,8 @@ def run_notepad_baseline(runs: int = 20) -> dict[str, float]:
             timings_s.append(time.perf_counter() - t0)
             time.sleep(0.04)
     finally:
-        try:
+        with contextlib.suppress(Exception):
             app.kill()
-        except Exception:
-            pass
 
     p50_s = statistics.median(timings_s) if timings_s else 0.0
     p95_s = _p95(timings_s)

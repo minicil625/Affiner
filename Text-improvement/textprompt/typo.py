@@ -20,11 +20,10 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Final
 
-from symspellpy import SymSpell, Verbosity
-
 from promptcore.rules.shorthand import DEFAULT_SHORTHAND
 from promptcore.signals import FastPathSignals
 from promptcore.vocab import Vocabulary
+from symspellpy import SymSpell, Verbosity
 
 logger = logging.getLogger(__name__)
 
@@ -395,8 +394,8 @@ class TypoEngine:
             bundled_path = stack.enter_context(importlib.resources.as_file(ref))
             if bundled_path.exists():
                 return Path(bundled_path)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not locate bundled symspellpy dictionary: %s", exc)
 
         return None
 
@@ -457,51 +456,50 @@ class TypoEngine:
 
     def _initialize_symspell(self) -> None:
         try:
-            with ExitStack() as stack:
-                with self._lock:
-                    if self._symspell is not None:
-                        return
+            with ExitStack() as stack, self._lock:
+                if self._symspell is not None:
+                    return
 
-                    sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
-                    loaded_from_cache = False
-                    dict_file = self._resolve_dictionary_path(stack)
-                    expected_sig = self._cache_signature(dict_file)
-                    json_cache_path = self._resolved_json_cache_path()
+                sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+                loaded_from_cache = False
+                dict_file = self._resolve_dictionary_path(stack)
+                expected_sig = self._cache_signature(dict_file)
+                json_cache_path = self._resolved_json_cache_path()
 
-                    if json_cache_path and json_cache_path.exists():
-                        try:
-                            loaded = self._load_symspell_from_json(json_cache_path, expected_sig)
-                            if loaded is not None:
-                                sym = loaded
-                                loaded_from_cache = True
-                        except Exception as exc:
-                            logger.warning("Failed to load SymSpell JSON cache (%s), rebuilding.", exc)
+                if json_cache_path and json_cache_path.exists():
+                    try:
+                        loaded = self._load_symspell_from_json(json_cache_path, expected_sig)
+                        if loaded is not None:
+                            sym = loaded
+                            loaded_from_cache = True
+                    except Exception as exc:
+                        logger.warning("Failed to load SymSpell JSON cache (%s), rebuilding.", exc)
 
-                    if not loaded_from_cache:
-                        if dict_file and dict_file.exists():
-                            sym.load_dictionary(str(dict_file), term_index=0, count_index=1, encoding="utf-8")
+                if not loaded_from_cache:
+                    if dict_file and dict_file.exists():
+                        sym.load_dictionary(str(dict_file), term_index=0, count_index=1, encoding="utf-8")
 
-                        for extra_path_str in self.extra_dictionaries:
-                            extra_path = Path(extra_path_str)
-                            if extra_path.exists():
-                                try:
-                                    sym.load_dictionary(str(extra_path), term_index=0, count_index=1, encoding="utf-8")
-                                except Exception as exc:
-                                    logger.warning("Could not load extra dictionary %s: %s", extra_path, exc)
-
-                        # Always seed core English words so the engine is 100% functional even without external files
-                        for word, freq in _SEED_ENGLISH_FREQUENCIES.items():
-                            sym.create_dictionary_entry(word, freq)
-
-                        if json_cache_path:
+                    for extra_path_str in self.extra_dictionaries:
+                        extra_path = Path(extra_path_str)
+                        if extra_path.exists():
                             try:
-                                self._save_symspell_to_json(json_cache_path, expected_sig, sym)
+                                sym.load_dictionary(str(extra_path), term_index=0, count_index=1, encoding="utf-8")
                             except Exception as exc:
-                                logger.debug("Could not write SymSpell JSON cache: %s", exc)
+                                logger.warning("Could not load extra dictionary %s: %s", extra_path, exc)
 
-                    # Boost all vocabulary terms and shorthand keys so they are never treated as typos
-                    self._boost_protected_words(sym)
-                    self._symspell = sym
+                    # Always seed core English words so the engine is 100% functional even without external files
+                    for word, freq in _SEED_ENGLISH_FREQUENCIES.items():
+                        sym.create_dictionary_entry(word, freq)
+
+                    if json_cache_path:
+                        try:
+                            self._save_symspell_to_json(json_cache_path, expected_sig, sym)
+                        except Exception as exc:
+                            logger.debug("Could not write SymSpell JSON cache: %s", exc)
+
+                # Boost all vocabulary terms and shorthand keys so they are never treated as typos
+                self._boost_protected_words(sym)
+                self._symspell = sym
         finally:
             with self._lock:
                 self._loading = False
@@ -536,9 +534,7 @@ class TypoEngine:
         if low_word in _SEED_ENGLISH_FREQUENCIES:
             return True
         active_sym = sym if sym is not None else self._symspell
-        if active_sym and low_word in active_sym.words:
-            return True
-        return False
+        return bool(active_sym and low_word in active_sym.words)
 
     def process_masked_text(
         self,

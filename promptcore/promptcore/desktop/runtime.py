@@ -64,9 +64,12 @@ def setup_logging(
                     has_file_handler = True
             except OSError:
                 pass
-        elif isinstance(existing, logging.StreamHandler) and not isinstance(existing, logging.FileHandler):
-            if getattr(existing, "stream", None) is sys.stdout:
-                has_console_handler = True
+        elif (
+            isinstance(existing, logging.StreamHandler)
+            and not isinstance(existing, logging.FileHandler)
+            and getattr(existing, "stream", None) is sys.stdout
+        ):
+            has_console_handler = True
 
     if not has_file_handler:
         file_handler = RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")

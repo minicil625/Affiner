@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-import textprompt.text_capture as capture_mod
 from promptcore.llm.base import LLMServerError
 from promptcore.llm.rate_limiter import RateLimiter
 from promptcore.prompt_engine import PromptEngine
+
+import textprompt.text_capture as capture_mod
 from textprompt.config import AppSettings
 from textprompt.main import KeyRedactingFormatter
 from textprompt.text_capture import ClipboardBackup, capture_selection

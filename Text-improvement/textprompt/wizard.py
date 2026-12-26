@@ -5,6 +5,7 @@ Runs API key verification asynchronously without persisting keys prior to Save o
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import webbrowser
 from collections.abc import Callable
@@ -13,11 +14,12 @@ from typing import Any, Final
 from promptcore.desktop.dialogs import (
     IS_WINDOWS,
     RUN_REG_PATH,
-    is_start_with_windows_enabled as _shared_is_startup_enabled,
-    set_start_with_windows as _shared_set_startup,
     verify_api_keys_in_background,
 )
-from promptcore.secrets import get as get_secret, list_configured_providers, set_key
+from promptcore.desktop.dialogs import is_start_with_windows_enabled as _shared_is_startup_enabled
+from promptcore.desktop.dialogs import set_start_with_windows as _shared_set_startup
+from promptcore.secrets import get as get_secret
+from promptcore.secrets import list_configured_providers, set_key
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +46,53 @@ def run_first_run_wizard_if_needed(
     force: bool = False,
     parent_root: Any = None,
     on_saved: Callable[[], None] | None = None,
+    ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
+    wait: bool = True,
 ) -> bool:
     """
     If no API keys are configured in `PromptCore` (or `force=True`), display the
-    first-run onboarding wizard. Returns True if at least one key is configured or user chose local-only.
+    first-run onboarding wizard. When `ui_runner` is supplied (e.g. `StatusOverlay.run_on_ui_thread`),
+    the wizard runs as a `Toplevel` on the single shared Tkinter thread to preserve Tcl thread affinity.
+    Returns True if at least one key is configured or user chose local-only.
     """
     configured = list_configured_providers()
     if configured and not force:
         return True
 
+    if parent_root is None and ui_runner is not None:
+        import threading
+
+        done = threading.Event()
+        opened: list[bool] = [False]
+
+        def _launch_on_ui(root: Any) -> None:
+            try:
+                opened[0] = _show_wizard_window(
+                    parent_root=root,
+                    on_saved=on_saved,
+                    on_close=done.set,
+                )
+                if not opened[0]:
+                    done.set()
+            except Exception as exc:
+                logger.warning("First-run wizard failed on UI thread: %s", exc)
+                done.set()
+
+        if not ui_runner(_launch_on_ui):
+            return False
+        if wait:
+            done.wait()
+        return opened[0] or not wait
+
+    return _show_wizard_window(parent_root=parent_root, on_saved=on_saved)
+
+
+def _show_wizard_window(
+    *,
+    parent_root: Any = None,
+    on_saved: Callable[[], None] | None = None,
+    on_close: Callable[[], None] | None = None,
+) -> bool:
     try:
         import tkinter as tk
         from tkinter import messagebox, ttk
@@ -65,6 +105,21 @@ def run_first_run_wizard_if_needed(
     win.geometry("590x490")
     win.resizable(False, False)
     win.attributes("-topmost", True)
+
+    closed = False
+
+    def _close_win() -> None:
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        with contextlib.suppress(Exception):
+            if win.winfo_exists():
+                win.destroy()
+        if on_close is not None:
+            on_close()
+
+    win.protocol("WM_DELETE_WINDOW", _close_win)
 
     header = tk.Label(
         win,
@@ -131,7 +186,7 @@ def run_first_run_wizard_if_needed(
                 "Select any text and press Ctrl+Alt+Space to refine!",
                 parent=win,
             )
-        win.destroy()
+        _close_win()
 
     save_btn = ttk.Button(btn_bar, text="Save & Start TextPrompt", command=_save_and_continue)
     save_btn.pack(side="right", padx=(8, 0))
@@ -154,16 +209,14 @@ def run_first_run_wizard_if_needed(
                     verify_btn.configure(state="normal", text="Verify Keys")
                 messagebox.showinfo("Provider Key Check", "\n".join(results), parent=win)
 
-            try:
+            with contextlib.suppress(Exception):
                 win.after(0, _update_ui)
-            except Exception:
-                pass
 
         verify_api_keys_in_background(keys_snapshot, _on_done)
 
     verify_btn = ttk.Button(btn_bar, text="Verify Keys", command=_verify_keys)
     verify_btn.pack(side="right", padx=(8, 0))
-    ttk.Button(btn_bar, text="Use Offline Rules Only", command=win.destroy).pack(side="right")
+    ttk.Button(btn_bar, text="Use Offline Rules Only", command=_close_win).pack(side="right")
 
     if owns_root:
         win.mainloop()

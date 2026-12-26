@@ -10,6 +10,7 @@ using Win32 `RegisterHotKey` + `pynput` (Task 1.6, Task 3.4).
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import threading
@@ -35,12 +36,13 @@ from promptcore.desktop.win32_keys import (
     VK_SHIFT,
     WM_HOTKEY,
     WM_QUIT,
-    check_altgr_conflicts as _shared_check_altgr_conflicts,
     is_key_pressed,
     send_start_menu_mask_key,
     shortcut_to_pynput_format,
     shortcut_to_win32_modifiers_and_vk,
 )
+from promptcore.desktop.win32_keys import check_altgr_conflicts as _shared_check_altgr_conflicts
+
 from voiceprompt.config import HotkeysConfig
 
 logger = logging.getLogger(__name__)
@@ -179,7 +181,7 @@ class VoiceHotkeyManager:
                 self._loop_ready.wait(timeout=0.5)
             tid = self._thread_id
             if tid is not None:
-                try:
+                with contextlib.suppress(Exception):
                     from ctypes import wintypes
 
                     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -191,14 +193,10 @@ class VoiceHotkeyManager:
                     ]
                     user32.PostThreadMessageW.restype = wintypes.BOOL
                     user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
-                except Exception:
-                    pass
         for listener in (self._pynput_hotkeys, self._ptt_kb_listener, self._ptt_mouse_listener):
             if listener is not None:
-                try:
+                with contextlib.suppress(Exception):
                     listener.stop()
-                except Exception:
-                    pass
         self._pynput_hotkeys = None
         self._ptt_kb_listener = None
         self._ptt_mouse_listener = None
@@ -415,20 +413,16 @@ class VoiceHotkeyManager:
             warn_msg = f"Shortcut conflict on {failed_names}; using fallback listener"
             logger.warning(warn_msg)
             if self.on_warning:
-                try:
+                with contextlib.suppress(Exception):
                     self.on_warning(warn_msg)
-                except Exception:
-                    pass
             self._start_pynput_fallback(failed_entries)
 
         altgr_conflicts = check_altgr_conflicts(self.hotkeys_cfg)
         if altgr_conflicts:
             logger.warning("AltGr conflict detected on shortcuts: %s", altgr_conflicts)
             if self.on_warning:
-                try:
+                with contextlib.suppress(Exception):
                     self.on_warning("AltGr layout detected — check hotkeys in config.yaml")
-                except Exception:
-                    pass
 
         try:
             while not self._stop_event.is_set():
@@ -444,14 +438,13 @@ class VoiceHotkeyManager:
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
             for hk_id in registered_ids:
-                try:
+                with contextlib.suppress(Exception):
                     user32.UnregisterHotKey(None, hk_id)
-                except Exception:
-                    pass
 
     def _start_pynput_fallback(self, entries: list[tuple[int, str, str | None, str]]) -> None:
         try:
             from functools import partial
+
             from pynput import keyboard
 
             mapping: dict[str, Callable[[], None]] = {}

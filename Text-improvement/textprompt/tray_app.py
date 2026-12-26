@@ -10,6 +10,7 @@ Icon states:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from collections.abc import Callable
@@ -17,12 +18,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from PIL import Image, ImageDraw
+from promptcore.desktop.dialogs import open_file_in_os
+from promptcore.desktop.dialogs import prompt_add_vocabulary_word as _shared_prompt_add_vocab
+from promptcore.desktop.dialogs import prompt_manage_api_keys as _shared_prompt_manage_keys
 
-from promptcore.desktop.dialogs import (
-    open_file_in_os,
-    prompt_add_vocabulary_word as _shared_prompt_add_vocab,
-    prompt_manage_api_keys as _shared_prompt_manage_keys,
-)
 from textprompt.wizard import (
     is_start_with_windows_enabled,
     run_first_run_wizard_if_needed,
@@ -167,10 +166,8 @@ class TrayApp:
                 self._flash_timer = t
                 t.start()
         if icon is not None:
-            try:
+            with contextlib.suppress(Exception):
                 icon.icon = create_tray_icon_image(state)
-            except Exception:
-                pass
 
     def _open_setup_wizard(self) -> None:
         def _launch(root: Any = None) -> None:
@@ -308,7 +305,5 @@ class TrayApp:
             icon = self._icon
             self._icon = None
         if icon is not None:
-            try:
+            with contextlib.suppress(Exception):
                 icon.stop()
-            except Exception:
-                pass

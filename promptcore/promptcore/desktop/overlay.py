@@ -6,6 +6,7 @@ multi-monitor negative-coordinate caret support, and toast-preserving `hide_prog
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import queue
@@ -122,7 +123,7 @@ def get_caret_screen_position() -> tuple[int, int] | None:
 def _render_level_bar(level: float, slots: int = 8) -> str:
     """Format a compact 8-bar unicode audio level meter for the recording pill."""
     clamped = max(0.0, min(1.0, level))
-    filled = int(round(clamped * slots))
+    filled = round(clamped * slots)
     return "▮" * filled + "▯" * (slots - filled)
 
 
@@ -156,18 +157,26 @@ class StatusOverlay:
         self._thread_name = thread_name
         self._cmd_queue: queue.Queue[_OverlayCommand] = queue.Queue()
         self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._tk_available: bool = False
 
-    def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._thread = threading.Thread(target=self._ui_loop, daemon=True, name=self._thread_name)
-        self._thread.start()
+    def start(self, *, wait_ready: bool = False, timeout: float = 2.0) -> bool:
+        if self._thread is None or not self._thread.is_alive():
+            self._ready.clear()
+            self._tk_available = False
+            self._thread = threading.Thread(target=self._ui_loop, daemon=True, name=self._thread_name)
+            self._thread.start()
+        if wait_ready:
+            self._ready.wait(timeout=timeout)
+        return self._tk_available
 
     def stop(self) -> None:
         self._cmd_queue.put(_OverlayCommand(kind="quit"))
 
     def run_on_ui_thread(self, callback: Callable[[Any], None]) -> bool:
         """Schedule `callback(tk_root)` on the single Tkinter thread."""
+        if self._ready.is_set() and not self._tk_available:
+            return False
         if self._thread is not None and self._thread.is_alive():
             self._cmd_queue.put(_OverlayCommand(kind="run_callback", callback=callback))
             return True
@@ -234,6 +243,8 @@ class StatusOverlay:
             import tkinter as tk
         except Exception as exc:
             logger.debug("Tkinter unavailable for overlay: %s", exc)
+            self._tk_available = False
+            self._ready.set()
             return
 
         try:
@@ -297,10 +308,8 @@ class StatusOverlay:
             def _cancel_pending() -> None:
                 nonlocal pending_after_id
                 if pending_after_id is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         root.after_cancel(pending_after_id)
-                    except Exception:
-                        pass
                     pending_after_id = None
 
             def _hide_window() -> None:
@@ -402,7 +411,12 @@ class StatusOverlay:
                     pass
                 root.after(25, _poll_queue)
 
+            self._tk_available = True
+            self._ready.set()
             root.after(25, _poll_queue)
             root.mainloop()
         except Exception as exc:
             logger.debug("Overlay UI loop exited: %s", exc)
+            if not self._ready.is_set():
+                self._tk_available = False
+                self._ready.set()

@@ -6,6 +6,7 @@ Extends `promptcore.config.CoreSettings` with VoicePrompt-specific sections (`ho
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sys
 from collections.abc import Callable
@@ -13,17 +14,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
-
 from promptcore.config import CoreSettings, deep_merge, get_appdata_dir, load_yaml_dict
+from promptcore.desktop.config_io import ConfigWatcher as _SharedConfigWatcher
+from promptcore.desktop.config_io import format_yaml_scalar as _format_yaml_scalar
 from promptcore.desktop.config_io import (
-    ConfigWatcher as _SharedConfigWatcher,
-    format_yaml_scalar as _format_yaml_scalar,
     get_app_appdata_dir,
-    get_bundled_resource_dir as _get_bundled_resource_dir,
     resolve_user_config_dir,
-    save_config_field as _shared_save_config_field,
 )
+from promptcore.desktop.config_io import get_bundled_resource_dir as _get_bundled_resource_dir
+from promptcore.desktop.config_io import save_config_field as _shared_save_config_field
+from pydantic import BaseModel, Field, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +77,8 @@ class STTConfig(BaseModel):
         default_chain = ["groq", "gemini", "local_light"]
         if self.profile == "stt_cloud_only":
             return [b for b in self.chain if b in ("groq", "gemini")] or ["groq", "gemini"]
-        if self.profile in ("stt_local_light", "stt_local_accurate"):
-            if self.chain == default_chain:
-                return ["local_light"]
+        if self.profile in ("stt_local_light", "stt_local_accurate") and self.chain == default_chain:
+            return ["local_light"]
         return list(self.chain)
 
     def resolved_local_model(self) -> LocalWhisperModelName:
@@ -185,10 +184,8 @@ def load_app_settings(
         msg = f"Invalid config.yaml ({exc}); falling back to default settings."
         logger.error(msg)
         if on_error:
-            try:
+            with contextlib.suppress(Exception):
                 on_error("Config error; using defaults")
-            except Exception:
-                pass
         return AppSettings()
 
 

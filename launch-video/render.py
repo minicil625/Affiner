@@ -194,7 +194,7 @@ def render_full(
     if duration <= 0:
         raise ValueError(f"duration must be > 0, got {duration}")
 
-    total_frames = int(round(duration * FPS))
+    total_frames = round(duration * FPS)
     if workers < 1 or workers > total_frames:
         raise ValueError(f"workers must be between 1 and {total_frames}, got {workers}")
 

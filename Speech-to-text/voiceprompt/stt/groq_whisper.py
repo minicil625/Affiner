@@ -12,16 +12,16 @@ from typing import Any, Final
 
 import httpx
 import numpy as np
-
 from promptcore.llm.net import ConnectionManager
 from promptcore.secrets import get as get_secret
+
 from voiceprompt.stt.base import (
+    SegmentInfo,
     STTAuthError,
     STTError,
     STTRateLimitError,
     STTTimeoutError,
     STTUnavailableError,
-    SegmentInfo,
     TranscriptResult,
 )
 from voiceprompt.vad import SAMPLE_RATE, detect_audio_format, encode_flac

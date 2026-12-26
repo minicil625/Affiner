@@ -212,7 +212,7 @@ class VADProcessor:
         probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
         speech_frames = sum(1 for p in probs if p >= self.threshold)
         frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
-        min_frames = max(1, int(round(min_speech_ms / frame_ms)))
+        min_frames = max(1, round(min_speech_ms / frame_ms))
         return speech_frames >= min_frames
 
     def _trim_with_probs(
@@ -227,9 +227,9 @@ class VADProcessor:
 
         n_frames = len(is_speech)
         frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
-        pad_frames = max(1, int(round(self.pad_ms / frame_ms)))
-        max_pause_frames = max(2, int(round(self.max_pause_ms / frame_ms)))
-        target_pause_frames = max(1, int(round(self.target_pause_ms / frame_ms)))
+        pad_frames = max(1, round(self.pad_ms / frame_ms))
+        max_pause_frames = max(2, round(self.max_pause_ms / frame_ms))
+        target_pause_frames = max(1, round(self.target_pause_ms / frame_ms))
 
         first_speech = next(i for i, flag in enumerate(is_speech) if flag)
         last_speech = n_frames - 1 - next(i for i, flag in enumerate(reversed(is_speech)) if flag)
@@ -310,7 +310,7 @@ class VADProcessor:
         probs = self.frame_speech_probabilities(arr, sample_rate=sample_rate)
         speech_frames = sum(1 for p in probs if p >= self.threshold)
         frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
-        min_frames = max(1, int(round(min_speech_ms / frame_ms)))
+        min_frames = max(1, round(min_speech_ms / frame_ms))
         if speech_frames < min_frames:
             return False, np.zeros(0, dtype=np.float32)
         return True, self._trim_with_probs(arr, probs, sample_rate)
@@ -337,8 +337,8 @@ class VADProcessor:
         is_speech = [p >= self.threshold for p in probs]
 
         frame_ms = (FRAME_SAMPLES / max(1, sample_rate)) * 1000.0
-        min_speech_frames = max(1, int(round((min_speech_s * 1000.0) / frame_ms)))
-        min_pause_frames = max(2, int(round(min_pause_ms / frame_ms)))
+        min_speech_frames = max(1, round((min_speech_s * 1000.0) / frame_ms))
+        min_pause_frames = max(2, round(min_pause_ms / frame_ms))
 
         cumulative_speech = 0
         pause_run = 0

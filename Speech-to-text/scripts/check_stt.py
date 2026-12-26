@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-
 from promptcore.secrets import get as get_secret
+
 from voiceprompt.config import AppSettings, load_app_settings
 from voiceprompt.stt.gemini_audio import GeminiAudioBackend
 from voiceprompt.stt.groq_whisper import GroqWhisperBackend
@@ -34,7 +34,7 @@ def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
     s = sorted(values)
-    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
+    idx = min(len(s) - 1, max(0, round((pct / 100.0) * (len(s) - 1))))
     return s[idx]
 
 

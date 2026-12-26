@@ -10,16 +10,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-
 from promptcore.llm.rate_limiter import RateLimiter
 from promptcore.rules.pipeline import RulePipeline
+
 from voiceprompt.audio_recorder import AudioRecorder
 from voiceprompt.config import AppSettings, HotkeysConfig, RecordingConfig, save_config_field
 from voiceprompt.hotkeys import VoiceHotkeyManager
 from voiceprompt.stt.base import (
+    SegmentInfo,
     STTRateLimitError,
     STTUnavailableError,
-    SegmentInfo,
     TranscriptResult,
     WordConfidence,
     build_vocab_prompt,
@@ -263,10 +263,10 @@ def test_ptt_cancel_on_extra_key_and_save_config_preserves_comments(tmp_path: Pa
 
 def test_voiceprompt_main_import_and_groq_whisper_multipart_touch(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
+    from promptcore.llm.net import ConnectionManager
 
     import voiceprompt.main as vp_main
     import voiceprompt.stt.groq_whisper as groq_mod
-    from promptcore.llm.net import ConnectionManager
 
     assert hasattr(vp_main, "VoicePromptOrchestrator")
     assert hasattr(vp_main, "check_clean_guard")
@@ -531,7 +531,7 @@ def test_incremental_stt_failed_chunk_is_retried_in_order(
     )
     assert res is not None
     assert len(transcribed_calls) == 2
-    assert pasted and "First chunk second recovered chunk third trailing chunk." == pasted[0]
+    assert pasted and pasted[0] == "First chunk second recovered chunk third trailing chunk."
     orch.stop()
 
 
@@ -627,6 +627,111 @@ def test_stt_router_registers_dedicated_groq_stt_limits(tmp_path: Path) -> None:
     router.update_settings(new_settings)
     assert router.rate_limiter.safety_margin == 0.15
     assert router.rate_limiter.limits["groq_stt"] == GROQ_STT_LIMITS
+
+
+def test_gemini_audio_transcribe_and_refine_http_json_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    import httpx
+
+    import voiceprompt.stt.gemini_audio as gem_mod
+
+    captured: dict[str, object] = {}
+
+    def _mock_gemini(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["api_key_header"] = request.headers.get("x-goog-api-key")
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        response_payload = json.dumps(
+            {
+                "transcript": "um fix app dot py with fastapi",
+                "output": "Fix app.py with FastAPI.",
+            }
+        )
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": response_payload}]}}]},
+        )
+
+    monkeypatch.setattr(gem_mod, "get_secret", lambda p: "AIzaSingleCallTestKey987654" if p == "gemini" else None)
+    client = httpx.Client(
+        base_url=gem_mod.GEMINI_API_BASE,
+        transport=httpx.MockTransport(_mock_gemini),
+    )
+    backend = gem_mod.GeminiAudioBackend(http_client=client)
+    try:
+        res = backend.transcribe_and_refine(
+            b"fLaC\x00\x00\x00\x22",
+            mode="clean_only",
+            vocab_terms=["FastAPI", "PostgreSQL"],
+        )
+        assert res.transcript == "um fix app dot py with fastapi"
+        assert res.output == "Fix app.py with FastAPI."
+        assert res.backend == "gemini"
+        assert "key=" not in str(captured["url"])
+        assert captured["api_key_header"] == "AIzaSingleCallTestKey987654"
+        body = captured["body"]
+        assert isinstance(body, dict)
+        assert body["generationConfig"]["responseMimeType"] == "application/json"  # type: ignore[index]
+        inline_data = body["contents"][0]["parts"][0]["inlineData"]  # type: ignore[index]
+        assert inline_data["mimeType"] == "audio/flac"
+    finally:
+        backend.close()
+
+
+def test_orchestrator_utterance_job_isolation_across_back_to_back_sessions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voiceprompt.main as vp_main
+
+    orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
+    orch.settings.stt.incremental = False
+    orch.settings.privacy.allow_cloud_text = False
+    orch.engine.settings = orch.settings
+
+    monkeypatch.setattr(orch.recorder, "start", lambda require_stream=True: setattr(orch.recorder, "_recording", True) or True)
+    monkeypatch.setattr(orch.stt_router, "prewarm", lambda force_local=False: None)
+    monkeypatch.setattr(orch.engine, "prewarm", lambda mode: None)
+
+    clip1 = np.ones(8000, dtype=np.float32) * 0.1
+    clip2 = np.ones(8000, dtype=np.float32) * 0.2
+    clips = iter([clip1, clip2])
+
+    def _fake_stop(apply_post_roll: bool = True) -> np.ndarray:
+        orch.recorder._recording = False
+        return next(clips)
+
+    monkeypatch.setattr(orch.recorder, "stop", _fake_stop)
+
+    # Session 1: excluded password manager window in Mode 1
+    monkeypatch.setattr(vp_main, "get_foreground_window_info", lambda: (101, "KeePassXC.exe", False))
+    orch.start_recording_session(mode_override="clean_only")
+    orch.stop_recording_session(cancel=False)
+
+    # Session 2: regular editor window in Mode 3 started immediately before Session 1 drains
+    monkeypatch.setattr(vp_main, "get_foreground_window_info", lambda: (202, "Code.exe", False))
+    orch.start_recording_session(mode_override="structured_json")
+    orch.stop_recording_session(cancel=False)
+
+    job1 = orch._work_queue.get_nowait()
+    job2 = orch._work_queue.get_nowait()
+
+    assert job1.target_hwnd == 101
+    assert job1.target_proc_name == "KeePassXC.exe"
+    assert job1.target_local_only is True
+    assert job1.mode == "clean_only"
+    assert np.allclose(job1.audio, clip1)
+
+    assert job2.target_hwnd == 202
+    assert job2.target_proc_name == "Code.exe"
+    assert job2.target_local_only is False
+    assert job2.mode == "structured_json"
+    assert np.allclose(job2.audio, clip2)
+    assert job1.inc_results is not job2.inc_results
+    assert job1.inc_lock is not job2.inc_lock
+
+    orch.stop()
 
 
 

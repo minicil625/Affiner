@@ -196,7 +196,7 @@ class RulePipeline:
 
         # Extract vocabulary hints from non-fence text (excluding fenced code blocks)
         non_fence_spans = [
-            "" if (sp.startswith("```") or sp.startswith("~~~")) else sp
+            "" if (sp.startswith(("```", "~~~"))) else sp
             for sp in spans
         ]
         text_without_fences = unmask(working, non_fence_spans)
