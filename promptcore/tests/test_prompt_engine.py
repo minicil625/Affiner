@@ -182,3 +182,62 @@ def test_mode3_structured_json_repairs_on_next_provider(tmp_path: Path) -> None:
     assert parsed["goal"] == "Refactor `server.py` to use FastAPI."
     assert parsed["steps"] == ["Update `server.py`"]
     assert backend.call_count == 2
+
+
+def test_secrets_redact_key_caches_keyring_and_avoids_recursion(monkeypatch: Any) -> None:
+    import keyring
+    from keyring.errors import KeyringError
+
+    import promptcore.secrets as secrets_mod
+
+    secrets_mod.clear_cache()
+    calls = 0
+
+    def _failing_keyring(_service: str, _provider: str) -> str | None:
+        nonlocal calls
+        calls += 1
+        raise KeyringError("locked vault")
+
+    monkeypatch.setattr(keyring, "get_password", _failing_keyring)
+
+    out1 = secrets_mod.redact_key("Auth failed with Bearer raw_unsaved_token_12345")
+    out2 = secrets_mod.redact_key("Leaked gsk_UnsavedGroqSecretKey123456")
+
+    assert "raw_unsaved_token_12345" not in out1
+    assert "Bearer [REDACTED]" in out1
+    assert "gsk_UnsavedGroqSecretKey123456" not in out2
+    assert "[REDACTED]" in out2
+    # Keyring was queried once per provider on first redact_key and cached thereafter
+    assert calls == len(secrets_mod.KNOWN_PROVIDERS)
+    secrets_mod.clear_cache()
+
+
+def test_connection_manager_multipart_and_json_content_types() -> None:
+    from promptcore.llm.net import ConnectionManager
+
+    mgr = ConnectionManager(key_getter=lambda _: "test-key")
+    try:
+        client = mgr.get_client("groq")
+        mp_req = client.build_request(
+            "POST",
+            "/audio/transcriptions",
+            data={"model": "whisper-large-v3-turbo"},
+            files={"file": ("audio.flac", b"fLaC1234", "audio/flac")},
+        )
+        assert mp_req.headers.get("content-type", "").startswith("multipart/form-data; boundary=")
+
+        json_req = client.build_request("POST", "/chat/completions", json={"model": "llama-3.1-8b-instant"})
+        assert json_req.headers.get("content-type") == "application/json"
+    finally:
+        mgr.close_all()
+
+
+def test_self_correction_on_masked_span_preserves_context_and_placeholder_integrity() -> None:
+    from promptcore.masking import verify
+    from promptcore.rules.pipeline import RulePipeline
+
+    pipeline = RulePipeline(input_type="typed")
+    res = pipeline.run("update the implementation of `functon` wait no `RulePipeline` in `pipeline.py`")
+    assert res.text == "Update the implementation of `RulePipeline` in `pipeline.py`."
+    assert verify(res.masked_text, res.spans) is True
+    assert res.spans == ["`RulePipeline`", "`pipeline.py`"]

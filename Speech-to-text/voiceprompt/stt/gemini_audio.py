@@ -18,7 +18,8 @@ from typing import Any, Final
 import httpx
 import numpy as np
 
-from promptcore.prompts.builder import ModeName, build_system_prompt, extract_json_object
+from promptcore.prompts.builder import ModeName, build_system_prompt
+from promptcore.prompts.schemas import extract_json_object
 from promptcore.secrets import get as get_secret
 from voiceprompt.stt.base import (
     STTAuthError,

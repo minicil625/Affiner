@@ -116,7 +116,7 @@ class GroqWhisperBackend:
             raise STTUnavailableError(f"Groq Whisper network error: {exc}", backend="groq") from exc
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        self.conn_manager.mark_used("groq")
+        self.conn_manager.touch("groq")
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
 
         if resp.status_code in (401, 403):

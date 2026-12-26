@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import json
 import logging
 import queue
 import sys
@@ -25,10 +24,14 @@ from typing import Final
 
 import numpy as np
 
-from promptcore.masking import verify as verify_placeholders
-from promptcore.prompt_engine import ProcessResult, PromptEngine, check_mode1_guards
+from promptcore.prompt_engine import ProcessResult, PromptEngine, check_clean_guard
 from promptcore.prompts.builder import ModeName
-from promptcore.prompts.schemas import StructuredPrompt
+from promptcore.prompts.schemas import (
+    StructuredPrompt,
+    extract_json_object,
+    render_mode3_output,
+)
+from promptcore.secrets import clear_cache as clear_secret_cache
 from promptcore.secrets import redact_key
 from promptcore.vocab import Vocabulary
 from voiceprompt.audio_recorder import AudioRecorder
@@ -84,9 +87,17 @@ MODE_PROGRESS_TEXT: Final[dict[ModeName, str]] = {
 class KeyRedactingFormatter(logging.Formatter):
     """Ensures no API key is ever written to disk logs (Task 6.2)."""
 
+    _guard = threading.local()
+
     def format(self, record: logging.LogRecord) -> str:
         raw = super().format(record)
-        return redact_key(raw)
+        if getattr(self._guard, "active", False):
+            return raw
+        self._guard.active = True
+        try:
+            return redact_key(raw)
+        finally:
+            self._guard.active = False
 
 
 def setup_logging() -> Path:
@@ -323,6 +334,7 @@ class VoicePromptOrchestrator:
                 on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
             )
             old_hotkeys = self.settings.hotkeys
+            clear_secret_cache()
             self.settings = new_settings
             self.engine.settings = new_settings
             self.engine.router.settings = new_settings
@@ -527,15 +539,24 @@ class VoicePromptOrchestrator:
             if not sc_res.transcript.strip() or not sc_res.output.strip():
                 return None
 
-            # Run promptcore guards on output against transcript
+            # Run promptcore guards on unmasked single-call output against transcript
             pipe_res = self.engine.pipeline.run(sc_res.transcript, input_type="transcript")
+            final_output = sc_res.output
             if mode == "clean_only":
-                if not check_mode1_guards(pipe_res.masked_text, sc_res.output, pipe_res.spans):
+                if not check_clean_guard(final_output, pipe_res.text, []):
+                    return None
+                if any(span not in final_output for span in pipe_res.spans):
                     return None
             elif mode == "structured_json":
-                parsed_obj = json.loads(sc_res.output)
+                parsed_obj = extract_json_object(final_output)
                 validated = StructuredPrompt.model_validate(parsed_obj)
-                if not validated.goal.strip() or not verify_placeholders(sc_res.output, pipe_res.spans):
+                if not validated.goal.strip():
+                    return None
+                final_output = render_mode3_output(
+                    validated,
+                    wrap_json_fence=self.settings.modes.wrap_json_fence,
+                )
+                if any(span not in final_output for span in pipe_res.spans):
                     return None
 
             tr = TranscriptResult(
@@ -546,7 +567,7 @@ class VoicePromptOrchestrator:
                 audio_seconds=float(trimmed_audio.size / SAMPLE_RATE),
             )
             pr = ProcessResult(
-                output=sc_res.output,
+                output=final_output,
                 mode=mode,
                 path="llm",
                 provider="gemini",

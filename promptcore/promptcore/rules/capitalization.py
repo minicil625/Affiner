@@ -73,6 +73,12 @@ def apply_vocabulary_casing(text: str, vocab: Vocabulary) -> str:
     return token_re.sub(_case_token, out)
 
 
+_PYTHON_NONE_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(returns?|returning|yields?|is|is\s+not|was|was\s+not|equals?)\s+none\b",
+    re.IGNORECASE,
+)
+
+
 def apply_capitalization_and_punctuation(
     text: str,
     vocab: Vocabulary | None = None,
@@ -92,8 +98,9 @@ def apply_capitalization_and_punctuation(
     if out.startswith("`") and out.endswith("`") and out.count("`") == 2:
         return out
 
-    # 1. Apply vocabulary canonical casing
+    # 1. Apply vocabulary canonical casing & contextual Python None literal casing
     out = apply_vocabulary_casing(out, vocabulary)
+    out = _PYTHON_NONE_RE.sub(lambda m: f"{m.group(1)} None", out)
 
     # 2. Standalone pronoun "i" -> "I"
     out = _STANDALONE_I_RE.sub("I", out)

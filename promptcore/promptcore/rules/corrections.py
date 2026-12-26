@@ -41,7 +41,7 @@ PIVOT_WAIT_ACTUALLY_RE: Final[re.Pattern[str]] = re.compile(
 _DETERMINISTIC_XY_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(?P<x>[A-Za-z0-9_⟦⟧.#+-]+(?:\s+[A-Za-z0-9_⟦⟧.#+-]+)?)"
     r"\s*,?\s*"
-    r"(?P<cue>no\s+wait\s+actually|wait\s+actually|actually\s+wait|no\s+wait|wait\s+no|scratch\s+that|i\s+mean|or\s+rather|wait|actually)"
+    r"(?P<cue>no\s+wait\s+actually|wait\s+actually|actually\s+wait|no\s+wait|wait\s+no|scratch\s+that|sorry\s+i\s+mean|i\s+mean|or\s+rather|wait|actually)"
     r"\s*,?\s*"
     r"(?P<y>[A-Za-z0-9_⟦⟧.#+-]+(?:\s+[A-Za-z0-9_⟦⟧.#+-]+)?)\b",
     re.IGNORECASE,
@@ -78,19 +78,64 @@ _LEADING_VERBS: Final[frozenset[str]] = frozenset(
 )
 
 
+# Imperative / pivot openers after standalone "actually" that indicate a self-correction
+_ACTUALLY_PIVOT_OPENERS: Final[tuple[str, ...]] = (
+    "use ",
+    "make ",
+    "put ",
+    "send ",
+    "switch ",
+    "change ",
+    "rename ",
+    "delete ",
+    "add ",
+    "remove ",
+    "replace ",
+    "keep ",
+    "set ",
+    "try ",
+    "deploy ",
+    "write ",
+    "run ",
+    "do ",
+    "don't ",
+    "dont ",
+    "no ",
+    "let's ",
+    "lets ",
+    "just ",
+    "nevermind",
+    "never mind",
+    "forget ",
+    "scratch ",
+    "instead",
+)
+
+
 def has_correction_cue(text: str) -> bool:
     """Return True if `text` contains a self-correction cue."""
     if not text:
         return False
     if CORRECTION_CUE_RE.search(text):
         return True
-    # Check if "wait" or "actually" is used as a mid-sentence correction pivot
-    # (as opposed to "wait for the response" or "actually works")
+    # Check if "wait", "actually", or "sorry" is used as a mid-sentence correction pivot
+    # (as opposed to "wait for the response" or "check if the endpoint actually works")
     for m in PIVOT_WAIT_ACTUALLY_RE.finditer(text):
+        matched_raw = m.group(0)
+        cue_word = matched_raw.strip(" ,").lower()
         after = text[m.end() :].strip().lower()
-        if after.startswith(("for ", "until ", "on ", "to ", "a ", "the ")):
+        if cue_word == "wait":
+            if after.startswith(("for ", "until ", "on ", "to ", "a ", "the ", "in ", "time")):
+                continue
+            return True
+        if cue_word == "actually":
+            # Comma-delimited "..., actually ..." or followed by an imperative/pivot opener
+            if "," in matched_raw or after.startswith(_ACTUALLY_PIVOT_OPENERS):
+                return True
             continue
-        return True
+        # "sorry" mid-sentence pivot
+        if "," in matched_raw or after.startswith(_ACTUALLY_PIVOT_OPENERS):
+            return True
     return False
 
 
@@ -113,10 +158,16 @@ def resolve_corrections(
         raw_x = match.group("x").strip()
         raw_y = match.group("y").strip()
 
-        # Strip a leading verb if the regex captured e.g. "use sqlite" as X
+        # Preserve a leading context word (e.g. "use sqlite", "of ⟦0⟧") if raw_x isn't itself a multi-word vocab term
         x_parts = raw_x.split()
         leading_prefix = ""
-        if len(x_parts) == 2 and x_parts[0].lower() in _LEADING_VERBS:
+        if len(x_parts) == 2 and (
+            x_parts[0].lower() in _LEADING_VERBS
+            or (
+                not vocabulary.is_vocab_term(raw_x)
+                and (vocabulary.is_vocab_term(x_parts[1]) or "⟦" in x_parts[1])
+            )
+        ):
             leading_prefix = x_parts[0] + " "
             x_term = x_parts[1]
         else:

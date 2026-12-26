@@ -59,6 +59,21 @@ _ANSWERING_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 _LIST_MARKER_RE: Final[re.Pattern[str]] = re.compile(r"(?m)^\s*(?:[-*+]|\d+\.)\s+")
+_OUTPUT_TAG_RE: Final[re.Pattern[str]] = re.compile(r"</?output>", re.IGNORECASE)
+
+
+def _strip_output_tags(text: str) -> str:
+    """Strip `<output>` and `</output>` wrapper tags if returned by any LLMBackend."""
+    cleaned = text.strip()
+    lower = cleaned.lower()
+    if "<output>" in lower:
+        idx = lower.find("<output>")
+        cleaned = cleaned[idx + len("<output>") :]
+        lower = cleaned.lower()
+    if "</output>" in lower:
+        idx = lower.rfind("</output>")
+        cleaned = cleaned[:idx]
+    return _OUTPUT_TAG_RE.sub("", cleaned).strip()
 
 
 @dataclass
@@ -344,15 +359,15 @@ class PromptEngine:
                         stop=["</output>"],
                         early_abort_check=is_answering_prefix,
                         post_guard=lambda r: (
-                            not is_answering_prefix(r.text)
-                            and sorted(int(m) for m in PLACEHOLDER_RE.findall(r.text))
+                            not is_answering_prefix(_strip_output_tags(r.text))
+                            and sorted(int(m) for m in PLACEHOLDER_RE.findall(_strip_output_tags(r.text)))
                             == sorted(chunk_spans_indices)
                         ),
                     )
                     with chunk_meta_lock:
                         last_provider = llm_res.provider
                         last_model = llm_res.model
-                    return llm_res.text
+                    return _strip_output_tags(llm_res.text)
                 except LLMError:
                     return chunk_masked
 
@@ -400,13 +415,13 @@ class PromptEngine:
                 stop=["</output>"],
                 early_abort_check=is_answering_prefix,
                 post_guard=lambda r: check_clean_guard(
-                    r.text,
+                    _strip_output_tags(r.text),
                     pipe_res.masked_text,
                     pipe_res.spans,
                     check_line_structure=True,
                 ),
             )
-            unmasked_out = unmask(llm_res.text, pipe_res.spans)
+            unmasked_out = unmask(_strip_output_tags(llm_res.text), pipe_res.spans)
             llm_s = time.perf_counter() - t_llm0
             return ProcessResult(
                 output=unmasked_out,

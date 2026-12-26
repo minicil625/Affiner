@@ -23,6 +23,7 @@ from typing import Final
 from promptcore.prompt_engine import ProcessResult, PromptEngine
 from promptcore.prompts.builder import ModeName
 from promptcore.rules.shorthand import load_shorthand_file
+from promptcore.secrets import clear_cache as clear_secret_cache
 from promptcore.secrets import redact_key
 from promptcore.vocab import Vocabulary
 from textprompt.config import (
@@ -70,9 +71,17 @@ MODE_PROGRESS_TEXT: Final[dict[ModeName, str]] = {
 class KeyRedactingFormatter(logging.Formatter):
     """Ensures no API key is ever written to disk logs (Task 6.2)."""
 
+    _guard = threading.local()
+
     def format(self, record: logging.LogRecord) -> str:
         raw = super().format(record)
-        return redact_key(raw)
+        if getattr(self._guard, "active", False):
+            return raw
+        self._guard.active = True
+        try:
+            return redact_key(raw)
+        finally:
+            self._guard.active = False
 
 
 def setup_logging() -> Path:
@@ -267,6 +276,7 @@ class TextPromptOrchestrator:
                 on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
             )
             old_hotkeys = self.settings.hotkeys
+            clear_secret_cache()
             self.settings = new_settings
             self.engine.settings = new_settings
             self.engine.router.settings = new_settings

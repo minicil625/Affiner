@@ -17,7 +17,6 @@ from voiceprompt.audio_recorder import AudioRecorder
 from voiceprompt.config import AppSettings, HotkeysConfig, RecordingConfig, save_config_field
 from voiceprompt.hotkeys import VoiceHotkeyManager
 from voiceprompt.stt.base import (
-    STTAuthError,
     STTRateLimitError,
     STTUnavailableError,
     SegmentInfo,
@@ -132,7 +131,7 @@ def test_compute_stt_signals_flags_low_confidence_and_misheard_terms() -> None:
     )
     sig = compute_stt_signals(low_logprob_res, low_confidence_logprob=-0.7)
     assert sig.low_confidence_words > 0
-    assert sig.can_take_fast_path("balanced") is False
+    assert sig.can_take_fast_path(strictness="balanced") is False
 
     low_word_prob_res = TranscriptResult(
         text="open main.py and run tests",
@@ -260,3 +259,47 @@ def test_ptt_cancel_on_extra_key_and_save_config_preserves_comments(tmp_path: Pa
     prompt_str = build_vocab_prompt(["FastAPI", "PostgreSQL", "kubectl"], context_tail="previous sentence words")
     assert "previous sentence words" in prompt_str
     assert "FastAPI" in prompt_str
+
+
+def test_voiceprompt_main_import_and_groq_whisper_multipart_touch(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    import voiceprompt.main as vp_main
+    import voiceprompt.stt.groq_whisper as groq_mod
+    from promptcore.llm.net import ConnectionManager
+
+    assert hasattr(vp_main, "VoicePromptOrchestrator")
+    assert hasattr(vp_main, "check_clean_guard")
+
+    seen_content_types: list[str] = []
+
+    def _mock_handler(request: httpx.Request) -> httpx.Response:
+        seen_content_types.append(request.headers.get("content-type", ""))
+        return httpx.Response(
+            200,
+            json={
+                "text": "Open app.py",
+                "duration": 1.2,
+                "segments": [{"text": "Open app.py", "start": 0.0, "end": 1.2, "avg_logprob": -0.1, "no_speech_prob": 0.01}],
+            },
+        )
+
+    conn_mgr = ConnectionManager(key_getter=lambda _: "gsk_test_key_123456")
+    # Inject a client built with ConnectionManager's exact default headers (no Content-Type) + MockTransport
+    mock_client = httpx.Client(
+        base_url="https://api.groq.com/openai/v1",
+        headers={"Accept": "application/json"},
+        transport=httpx.MockTransport(_mock_handler),
+    )
+    conn_mgr._clients["groq"] = mock_client
+    monkeypatch.setattr(groq_mod, "get_secret", lambda p: "gsk_test_key_123456" if p == "groq" else None)
+
+    try:
+        backend = groq_mod.GroqWhisperBackend(conn_manager=conn_mgr)
+        res = backend.transcribe(b"fLaC0000")
+        assert res.text == "Open app.py"
+        assert seen_content_types and seen_content_types[0].startswith("multipart/form-data; boundary=")
+        assert conn_mgr.is_idle("groq") is False
+    finally:
+        conn_mgr.close_all()
+

@@ -146,7 +146,13 @@ class RulePipeline:
             working = expand_shorthand(working, self.shorthand_map)
 
         # Step 6: Self-correction detection and deterministic resolution
+        before_corr = working
         working, has_remaining_cue = resolve_corrections(working, self.vocab)
+        if working != before_corr and verify(before_corr, spans) and not verify(working, spans):
+            working, spans = _compact_spans(working, spans)
+
+        verified_working = working
+        verified_spans = list(spans)
 
         # Step 7: Capitalization, vocabulary canonical casing, and sentence punctuation
         # Check if the entire string is a single placeholder wrapping a backticked command
@@ -168,12 +174,11 @@ class RulePipeline:
                 sentence_punctuation=effective_punct,
             )
 
-        # Verify placeholder survival and unmask
+        # Verify placeholder survival and fall back to last verified masked text if corrupted
         if not verify(working, spans):
-            # Fallback safety: never drop protected spans
-            unmasked_final = unmask(working, spans)
-        else:
-            unmasked_final = unmask(working, spans)
+            working = verified_working
+            spans = verified_spans
+        unmasked_final = unmask(working, spans)
 
         # Compute word count (counting each placeholder as 1 word)
         words = re.findall(r"\S+", working)
@@ -189,8 +194,12 @@ class RulePipeline:
         )
         merged_signals = base_signals.merge(extra_signals)
 
-        # Extract vocabulary hints from the unmasked text (excluding code fences)
-        text_without_fences = PLACEHOLDER_RE.sub(" ", working) + " " + unmasked_final
+        # Extract vocabulary hints from non-fence text (excluding fenced code blocks)
+        non_fence_spans = [
+            "" if (sp.startswith("```") or sp.startswith("~~~")) else sp
+            for sp in spans
+        ]
+        text_without_fences = unmask(working, non_fence_spans)
         vocab_hints = self.vocab.hints(text_without_fences)
 
         return PipelineResult(
@@ -200,3 +209,34 @@ class RulePipeline:
             signals=merged_signals,
             vocab_hints=vocab_hints,
         )
+
+
+def _compact_spans(masked_text: str, spans: list[str]) -> tuple[str, list[str]]:
+    """
+    Re-index surviving placeholders (`⟦0⟧`, `⟦1⟧`, ...) after deterministic self-correction
+    intentionally drops a superseded span (e.g. `` `functon` wait no `RulePipeline` ``).
+    Preserves nested placeholder references inside surviving spans.
+    """
+    used: set[int] = set()
+    queue = [int(m) for m in PLACEHOLDER_RE.findall(masked_text)]
+    while queue:
+        idx = queue.pop()
+        if idx in used or not (0 <= idx < len(spans)):
+            continue
+        used.add(idx)
+        for nested in PLACEHOLDER_RE.findall(spans[idx]):
+            queue.append(int(nested))
+
+    ordered_old = sorted(used)
+    old_to_new = {old_idx: new_idx for new_idx, old_idx in enumerate(ordered_old)}
+
+    def _remap(text: str) -> str:
+        return PLACEHOLDER_RE.sub(
+            lambda m: f"⟦{old_to_new[int(m.group(1))]}⟧"
+            if int(m.group(1)) in old_to_new
+            else m.group(0),
+            text,
+        )
+
+    new_spans = [_remap(spans[old_idx]) for old_idx in ordered_old]
+    return _remap(masked_text), new_spans

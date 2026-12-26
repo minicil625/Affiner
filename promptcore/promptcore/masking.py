@@ -45,7 +45,7 @@ KNOWN_EXTENSIONS: Final[str] = (
     r"sh|bash|zsh|fish|ps1|psm1|bat|cmd|exe|msi|dll|so|dylib|bin|app|deb|rpm|"
     r"env|lock|ini|cfg|conf|config|xml|plist|csv|tsv|parquet|feather|arrow|"
     r"pdf|doc|docx|xls|xlsx|ppt|pptx|png|jpg|jpeg|gif|webp|svg|ico|mp3|wav|mp4|"
-    r"whl|tar|gz|tgz|bz2|xz|zip|7z|rar|dockerignore|gitignore|editorconfig"
+    r"whl|tar|gz|tgz|bz2|xz|zip|7z|rar|spec|io|dockerignore|gitignore|editorconfig"
 )
 
 # Priority-ordered detectors (Task 2.1)
@@ -170,7 +170,7 @@ def mask(
             low = token.lower()
             if _kind == "unix_path" and (low in SLASH_EXCLUSIONS or low in skip_lower):
                 return token
-            if _kind == "identifier" and low in skip_lower:
+            if _kind in ("identifier", "filename") and low in skip_lower:
                 return token
             return state.add_span(token)
 

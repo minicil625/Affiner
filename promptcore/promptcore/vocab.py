@@ -204,6 +204,8 @@ _DEFAULT_BUILTIN_VOCAB: Final[dict[str, str]] = {
     "kube control": "kubectl",
     "github": "GitHub",
     "gitlab": "GitLab",
+    "heroku": "Heroku",
+    "fly.io": "Fly.io",
     "vscode": "VS Code",
     "tailwind": "Tailwind CSS",
     "tailwindcss": "Tailwind CSS",

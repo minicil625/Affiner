@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 from textprompt.config import HotkeysConfig
 from textprompt.keys import NAMED_VK_MAP, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT, parse_shortcut_vks

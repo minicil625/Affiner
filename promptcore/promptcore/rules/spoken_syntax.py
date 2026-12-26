@@ -24,7 +24,7 @@ _CASE_DIRECTIVE_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
-#Stopwords that shouldn't be absorbed into the tail of a casing directive
+# Stopwords that shouldn't be absorbed into the tail of a casing directive
 _CASE_STOPWORDS: Final[frozenset[str]] = frozenset(
     {
         "in",
@@ -45,6 +45,30 @@ _CASE_STOPWORDS: Final[frozenset[str]] = frozenset(
         "are",
         "was",
         "were",
+        "right",
+        "now",
+        "here",
+        "there",
+        "today",
+        "tomorrow",
+        "immediately",
+        "already",
+        "instead",
+        "asap",
+        "quickly",
+        "also",
+        "too",
+        "that",
+        "this",
+        "which",
+        "when",
+        "where",
+        "so",
+        "because",
+        "if",
+        "into",
+        "using",
+        "about",
     }
 )
 
@@ -54,7 +78,14 @@ _SPOKEN_FILE_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
-# 3. Spoken flags: "double dash force" -> "--force", "double hyphen dry run" -> "--dry-run"
+# 3. Spoken flags: "double dash force" -> "--force", "double hyphen dry run" -> "--dry-run",
+#    "double dash max tokens equals 200" -> "--max-tokens=200"
+_DOUBLE_DASH_EQUALS_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:double\s+dash|double\s+hyphen|dash\s+dash)\s+"
+    r"([A-Za-z0-9]+)(?:\s+(?:(?:dash|hyphen)\s+)?([A-Za-z0-9]+))?\s+equals\s+([A-Za-z0-9_.-]+)\b",
+    re.IGNORECASE,
+)
+
 _DOUBLE_DASH_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(?:double\s+dash|double\s+hyphen|dash\s+dash)\s+([A-Za-z0-9]+)(?:\s+(?:dash|hyphen)\s+([A-Za-z0-9]+))?\b",
     re.IGNORECASE,
@@ -110,14 +141,24 @@ def convert_spoken_syntax(text: str) -> str:
 
     out = text
 
-    # 1. Casing directives ("camel case get user id")
+    # 1. Casing directives ("camel case get user id", "camel case get user by id")
+    internal_connectors = {"by"}
+
     def _case_replacer(match: re.Match[str]) -> str:
         style = match.group(1)
         raw_words = match.group(2).split()
         kept: list[str] = []
         trailing: list[str] = []
         for idx, w in enumerate(raw_words):
-            if idx >= 2 and w.lower() in _CASE_STOPWORDS:
+            lw = w.lower()
+            if idx >= 2 and lw in _CASE_STOPWORDS:
+                if (
+                    lw in internal_connectors
+                    and idx + 1 < len(raw_words)
+                    and raw_words[idx + 1].lower() not in _CASE_STOPWORDS
+                ):
+                    kept.append(w)
+                    continue
                 trailing = raw_words[idx:]
                 break
             kept.append(w)
@@ -133,7 +174,16 @@ def convert_spoken_syntax(text: str) -> str:
     # 2. Spoken filenames ("app dot py" -> "app.py")
     out = _SPOKEN_FILE_RE.sub(lambda m: f"{m.group(1)}.{m.group(2).lower()}", out)
 
-    # 3. Spoken CLI flags ("double dash force" -> "--force", "dash b" -> "-b")
+    # 3. Spoken CLI flags ("double dash max tokens equals 200" -> "--max-tokens=200",
+    #    "double dash force" -> "--force", "dash b" -> "-b")
+    def _double_dash_equals_repl(match: re.Match[str]) -> str:
+        p1 = match.group(1).lower()
+        p2 = match.group(2)
+        val = match.group(3)
+        if p2:
+            return f"--{p1}-{p2.lower()}={val}"
+        return f"--{p1}={val}"
+
     def _double_dash_repl(match: re.Match[str]) -> str:
         p1 = match.group(1).lower()
         p2 = match.group(2)
@@ -141,6 +191,7 @@ def convert_spoken_syntax(text: str) -> str:
             return f"--{p1}-{p2.lower()}"
         return f"--{p1}"
 
+    out = _DOUBLE_DASH_EQUALS_RE.sub(_double_dash_equals_repl, out)
     out = _DOUBLE_DASH_RE.sub(_double_dash_repl, out)
     out = _SINGLE_DASH_RE.sub(lambda m: f"-{m.group(1)}", out)
 

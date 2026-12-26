@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Final
 
 import httpx
@@ -26,7 +27,7 @@ class ConnectionManager:
     timestamps so connections idle > 4 minutes are re-warmed on trigger press.
     """
 
-    def __init__(self, key_getter: callable | None = None) -> None:
+    def __init__(self, key_getter: Callable[[str], str | None] | None = None) -> None:
         self._clients: dict[str, httpx.Client] = {}
         self._last_used: dict[str, float] = {}
         self._healthy: dict[str, bool] = {}
@@ -42,8 +43,9 @@ class ConnectionManager:
                 return client
 
             preset = get_preset(norm)
+            # Do not set a client-level Content-Type header here: httpx automatically sets
+            # application/json for json=... calls and multipart/form-data for files=... uploads.
             headers = {
-                "Content-Type": "application/json",
                 "Accept": "application/json",
                 **preset.extra_headers,
             }

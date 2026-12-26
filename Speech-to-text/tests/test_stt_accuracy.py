@@ -88,6 +88,10 @@ def test_eval_transcript_corpus_deterministic_pipeline() -> None:
     for case in cases:
         res = pipeline.run(case["input"])
         assert res.text.strip() != ""
-        # Ensure spoken syntax cases convert ".py" / "config.yaml" / "-b" deterministically
-        if "spoken_syntax" in case["tags"] and "misheard_tech" not in case["tags"]:
+        # Ensure deterministic spoken syntax cases convert ".py" / "config.yaml" / "-b" cleanly
+        if (
+            "spoken_syntax" in case["tags"]
+            and "misheard_tech" not in case["tags"]
+            and "llm_required" not in case["tags"]
+        ):
             assert compute_wer(case["mode1_expected"], res.text) <= 0.15
