@@ -1,0 +1,956 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1080, initial-scale=1.0" />
+<title>Affiner — Studio Launch Film (v5)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: #f8f6f2;
+    color: #161514;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: geometricPrecision;
+  }
+
+  #stage {
+    position: relative;
+    width: 1080px;
+    height: 1920px;
+    overflow: hidden;
+    background: radial-gradient(1200px 1000px at 50% 20%, #fdfcf9 0%, #f7f4ee 58%, #efeae1 100%);
+  }
+
+  #warm-wash {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(760px 760px at 50% 48%, rgba(217, 119, 6, 0.045), transparent 74%);
+  }
+
+  .act {
+    position: absolute;
+    inset: 0;
+    padding: 250px 84px 280px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  /* Editorial Typography with Per-Character Kinetic Masks */
+  .ed-h1 {
+    font-family: "Inter Display", "Inter", sans-serif;
+    font-weight: 700;
+    font-size: 98px;
+    line-height: 1.08;
+    letter-spacing: -0.04em;
+    color: #161514;
+    text-align: center;
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .serif-it {
+    font-family: "EB Garamond", Georgia, serif;
+    font-style: italic;
+    font-weight: 500;
+    font-size: 1.09em;
+    letter-spacing: -0.015em;
+    color: #57534e;
+  }
+
+  .ch-mask {
+    display: inline-block;
+    overflow: hidden;
+    vertical-align: bottom;
+    padding: 6px 1px;
+    margin: -6px -1px;
+  }
+
+  .ch {
+    display: inline-block;
+    will-change: transform, opacity, filter;
+  }
+
+  /* =========================================================
+     SECTION 1: MESSY THOUGHTS (NO CONTAINER, FASTER TYPING)
+     ========================================================= */
+  .raw-open-text {
+    margin-top: 46px;
+    font-size: 42px;
+    line-height: 1.48;
+    font-weight: 500;
+    color: #57534e;
+    letter-spacing: -0.018em;
+    text-align: center;
+    max-width: 860px;
+    min-height: 130px;
+  }
+
+  .typo-u {
+    text-decoration: underline wavy rgba(220, 38, 38, 0.55);
+    text-underline-offset: 8px;
+    text-decoration-thickness: 2.5px;
+    color: #44403c;
+  }
+
+  .soft-caret {
+    display: inline-block;
+    width: 3.5px;
+    height: 40px;
+    background: #161514;
+    vertical-align: -6px;
+    margin-left: 4px;
+    border-radius: 2px;
+  }
+
+  /* =========================================================
+     SECTION 2: TITLE PAUSE (UNCHANGED)
+     ========================================================= */
+  #dark-curtain {
+    position: absolute;
+    left: -80px; right: -80px; top: 1920px; height: 2140px;
+    border-radius: 120px 120px 0 0;
+    background: #151413;
+    z-index: 30;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  #act2 { z-index: 35; color: #faf8f4; }
+
+  #cream-curtain {
+    position: absolute;
+    left: -80px; right: -80px; top: 1920px; height: 2140px;
+    border-radius: 120px 120px 0 0;
+    background: radial-gradient(1200px 1000px at 50% 20%, #fdfcf9 0%, #f7f4ee 58%, #efeae1 100%);
+    z-index: 38;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  /* =========================================================
+     SECTIONS 3 & 4 CONTINUOUS UNBROKEN SHOT (#flow-stage)
+     ========================================================= */
+  #flow-stage {
+    position: absolute;
+    inset: 0;
+    z-index: 42;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* "Just speak." centered before morphing into Mic icon */
+  #s3-headline-wrap {
+    position: absolute;
+    left: 0; right: 0;
+    top: 890px;
+    display: flex;
+    justify-content: center;
+    will-change: transform, opacity, filter;
+  }
+
+  /* Sculptural Tactile Mic Button (starts centered at 540,960 -> glides left!) */
+  #mic-rig {
+    position: absolute;
+    left: 540px;
+    top: 960px;
+    width: 154px;
+    height: 154px;
+    margin: -77px 0 0 -77px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    will-change: transform, opacity, left;
+  }
+
+  .mic-ring {
+    position: absolute;
+    inset: -14px;
+    border-radius: 50%;
+    border: 3px solid rgba(220, 38, 38, 0.45);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  #mic-btn {
+    width: 154px;
+    height: 154px;
+    border-radius: 50%;
+    background: #161514;
+    color: #faf8f4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow:
+      0 22px 54px -12px rgba(22, 21, 20, 0.34),
+      0 0 0 0 rgba(220, 38, 38, 0);
+    will-change: transform, background-color, box-shadow;
+  }
+
+  /* Prompt area (NO container! Glides smoothly from beside mic -> centered for Section 4!) */
+  #prompt-rig {
+    position: absolute;
+    left: 292px;
+    width: 696px;
+    top: 960px;
+    transform: translateY(-50%);
+    will-change: left, width, top, transform;
+  }
+
+  #spoken-stream {
+    font-size: 44px;
+    line-height: 1.44;
+    font-weight: 500;
+    color: #57534e;
+    letter-spacing: -0.02em;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 13px;
+    row-gap: 6px;
+  }
+
+  .sp-tok {
+    display: inline-block;
+    overflow: hidden;
+    white-space: nowrap;
+    will-change: opacity, transform, max-width;
+  }
+
+  .sp-filler {
+    color: #a8a29e;
+    text-decoration: line-through;
+    text-decoration-color: rgba(220, 38, 38, 0.48);
+    text-decoration-thickness: 2.5px;
+  }
+
+  /* The persistent clean prompt that carries seamlessly from Section 3 into Section 4! */
+  #clean-prompt-wrap {
+    position: relative;
+    display: inline-block;
+    opacity: 0;
+    will-change: opacity, transform, filter;
+  }
+
+  #select-highlight {
+    position: absolute;
+    left: -14px;
+    right: -14px;
+    top: -6px;
+    bottom: -6px;
+    border-radius: 14px;
+    background: rgba(15, 118, 110, 0.15);
+    border-right: 3.5px solid #0f766e;
+    transform-origin: left center;
+    transform: scaleX(0);
+    opacity: 0;
+    z-index: 0;
+  }
+
+  #clean-shimmer {
+    position: absolute;
+    inset: -8px -18px;
+    background: linear-gradient(100deg, transparent 20%, rgba(15, 118, 110, 0.22) 50%, transparent 80%);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  #clean-prompt-text {
+    position: relative;
+    z-index: 2;
+    font-size: 46px;
+    line-height: 1.38;
+    font-weight: 600;
+    color: #161514;
+    letter-spacing: -0.028em;
+    text-wrap: balance;
+  }
+
+  /* Section 4 Floating Mode Switcher (blooms gently above the same prompt!) */
+  #mode-bar-wrap {
+    position: absolute;
+    left: 0; right: 0;
+    top: 660px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 22px;
+    opacity: 0;
+    will-change: transform, opacity;
+  }
+
+  .mode-switcher {
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    width: 660px;
+    padding: 7px;
+    border-radius: 999px;
+    background: rgba(22, 21, 20, 0.065);
+  }
+
+  #mode-capsule {
+    position: absolute;
+    top: 7px; bottom: 7px; left: 7px;
+    width: 215.3px;
+    border-radius: 999px;
+    background: #161514;
+    box-shadow: 0 12px 28px -8px rgba(22, 21, 20, 0.30);
+    will-change: left, width;
+  }
+
+  .mode-tab {
+    position: relative;
+    z-index: 2;
+    padding: 15px 0;
+    text-align: center;
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: #78716c;
+  }
+
+  /* Mode 2 (Improved) & Mode 3 (JSON) open-canvas morph layers (NO heavy card boxes!) */
+  #out-improved {
+    position: absolute;
+    left: 96px;
+    right: 96px;
+    top: 960px;
+    transform: translateY(-50%);
+    text-align: center;
+    opacity: 0;
+    will-change: opacity, transform, filter;
+  }
+
+  .imp-line {
+    font-size: 44px;
+    line-height: 1.46;
+    font-weight: 500;
+    color: #161514;
+    letter-spacing: -0.025em;
+    opacity: 0;
+  }
+
+  .imp-accent {
+    color: #0f766e;
+    font-weight: 600;
+  }
+
+  #out-json {
+    position: absolute;
+    left: 148px;
+    right: 120px;
+    top: 960px;
+    transform: translateY(-50%);
+    opacity: 0;
+    font-family: "JetBrains Mono", monospace;
+    font-size: 33px;
+    line-height: 1.72;
+    color: #292524;
+    will-change: opacity, transform, filter;
+  }
+
+  .json-brace {
+    font-size: 40px;
+    font-weight: 500;
+    color: #a8a29e;
+    will-change: transform, opacity;
+  }
+
+  .json-inner {
+    padding-left: 34px;
+    border-left: 2.5px solid rgba(15, 118, 110, 0.28);
+    margin: 4px 0 4px 10px;
+  }
+
+  .json-row {
+    opacity: 0;
+    will-change: opacity, transform;
+  }
+
+  .jk { color: #0f766e; font-weight: 600; }
+  .js { color: #161514; }
+
+  #mode-subcaption {
+    position: absolute;
+    left: 84px; right: 84px;
+    top: 1230px;
+    text-align: center;
+    font-size: 27px;
+    font-weight: 500;
+    color: #78716c;
+    opacity: 0;
+  }
+
+  /* =========================================================
+     SECTION 5: LAST SECTION — PRODUCT NAME AGAIN (UNCHANGED)
+     ========================================================= */
+  .outro-mark {
+    width: 184px; height: 184px; border-radius: 48px;
+    background: #161514;
+    box-shadow: 0 28px 64px -14px rgba(22, 21, 20, 0.24);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .outro-name {
+    margin-top: 40px;
+    font-family: "Inter Display", "Inter", sans-serif;
+    font-size: 122px; font-weight: 800; letter-spacing: -0.045em; line-height: 0.98; color: #161514;
+  }
+  .outro-sub { margin-top: 18px; font-size: 42px; font-weight: 500; color: #57534e; letter-spacing: -0.015em; }
+  .outro-link {
+    margin-top: 52px;
+    display: inline-flex; align-items: center; gap: 14px;
+    padding: 20px 36px; border-radius: 999px;
+    background: #161514; color: #faf8f4;
+    font-family: "JetBrains Mono", monospace; font-size: 26px; font-weight: 500;
+    box-shadow: 0 20px 46px -12px rgba(22, 21, 20, 0.26);
+  }
+  .outro-quiet { margin-top: 28px; font-size: 25px; font-weight: 500; color: #78716c; letter-spacing: 0.02em; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="warm-wash"></div>
+
+  <!-- =======================================================
+       SECTION 1: PER-CHAR "Messy thoughts." + CONTAINERLESS FAST TYPING
+       ======================================================= -->
+  <section class="act" id="act1">
+    <div class="ed-h1" id="a1-title"></div>
+    <div class="raw-open-text" id="a1-typed"></div>
+  </section>
+
+  <!-- =======================================================
+       SECTION 2: TITLE PAUSE (UNCHANGED)
+       ======================================================= -->
+  <div id="dark-curtain"></div>
+
+  <section class="act" id="act2">
+    <svg width="190" height="190" viewBox="0 0 120 120" fill="none">
+      <path id="a2-stroke" d="M60 16L100 96H80L60 56L40 96H20L60 16Z" stroke="#faf8f4" stroke-width="3.2" stroke-linejoin="round" fill="none" stroke-dasharray="420" stroke-dashoffset="420"/>
+      <path id="a2-fill" d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="#faf8f4" opacity="0"/>
+      <rect id="a2-bar" x="47" y="75" width="26" height="10" rx="5" fill="#14b8a6" opacity="0"/>
+    </svg>
+    <div style="overflow: hidden; margin-top: 34px; padding: 6px 12px;">
+      <div class="ed-h1" id="a2-name" style="color: #faf8f4; font-size: 120px;">Affiner</div>
+    </div>
+    <div style="overflow: hidden; margin-top: 10px; padding: 6px 12px;">
+      <div class="serif-it" id="a2-sub" style="font-size: 46px; color: #a8a29e;">Speak or highlight.</div>
+    </div>
+  </section>
+
+  <div id="cream-curtain"></div>
+
+  <!-- =======================================================
+       SECTIONS 3 & 4: ONE CONTINUOUS SHOT
+       "Just speak." -> Mic icon -> Press -> Prompt beside mic ->
+       Same prompt selected -> Clean / Improved / JSON
+       ======================================================= -->
+  <div id="flow-stage">
+    <!-- Per-character "Just speak." -->
+    <div id="s3-headline-wrap">
+      <div class="ed-h1" id="a3-title"></div>
+    </div>
+
+    <!-- Centered Mic Button -> Pressed -> Glides Left -->
+    <div id="mic-rig">
+      <div class="mic-ring" id="mic-r1"></div>
+      <div class="mic-ring" id="mic-r2"></div>
+      <div id="mic-btn">
+        <svg width="62" height="62" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="9" y="2" width="6" height="11" rx="3" fill="currentColor"/>
+          <path d="M5 10a7 7 0 0 0 14 0"/>
+          <line x1="12" y1="17" x2="12" y2="21"/>
+          <line x1="8.5" y1="21" x2="15.5" y2="21"/>
+        </svg>
+      </div>
+    </div>
+
+    <!-- Floating Mode Bar (blooms smoothly above the selected prompt) -->
+    <div id="mode-bar-wrap">
+      <div class="mode-switcher">
+        <div id="mode-capsule"></div>
+        <div class="mode-tab" id="mt-1">Clean</div>
+        <div class="mode-tab" id="mt-2">Improved</div>
+        <div class="mode-tab" id="mt-3">JSON</div>
+      </div>
+    </div>
+
+    <!-- Containerless Prompt beside Mic -> glides center -> gets selected -> Mode 1 -->
+    <div id="prompt-rig">
+      <div id="spoken-stream">
+        <span class="sp-tok sp-filler" data-f="1">uh</span>
+        <span class="sp-tok">make</span>
+        <span class="sp-tok">a</span>
+        <span class="sp-tok">login</span>
+        <span class="sp-tok">page</span>
+        <span class="sp-tok sp-filler" data-f="1">wait</span>
+        <span class="sp-tok">add</span>
+        <span class="sp-tok">google</span>
+      </div>
+
+      <div id="clean-prompt-wrap">
+        <div id="select-highlight"></div>
+        <div id="clean-shimmer"></div>
+        <div id="clean-prompt-text">Create a login page with Google sign-in.</div>
+      </div>
+    </div>
+
+    <!-- Mode 2: Improved (morphs seamlessly in place on open canvas) -->
+    <div id="out-improved">
+      <div class="imp-line" id="il-1">Build a responsive <span class="imp-accent">login page</span></div>
+      <div class="imp-line" id="il-2" style="margin-top: 8px;">with <span class="imp-accent">Google OAuth</span>, input validation,</div>
+      <div class="imp-line" id="il-3" style="margin-top: 8px;">and clear error states.</div>
+    </div>
+
+    <!-- Mode 3: JSON (eye-catching bracket-opening animation on open canvas) -->
+    <div id="out-json">
+      <div class="json-brace" id="jb-top">{</div>
+      <div class="json-inner" id="jb-inner">
+        <div class="json-row" id="jr-1"><span class="jk">"goal"</span>: <span class="js">"Login page"</span>,</div>
+        <div class="json-row" id="jr-2"><span class="jk">"auth"</span>: <span class="js">"Google OAuth"</span>,</div>
+        <div class="json-row" id="jr-3"><span class="jk">"include"</span>: [<span class="js">"Validation"</span>, <span class="js">"Errors"</span>]</div>
+      </div>
+      <div class="json-brace" id="jb-bot">}</div>
+    </div>
+
+    <div id="mode-subcaption"></div>
+  </div>
+
+  <!-- =======================================================
+       SECTION 5: FINALE (UNCHANGED)
+       ======================================================= -->
+  <section class="act" id="act5">
+    <div class="outro-mark" id="a5-mark">
+      <svg width="100" height="100" viewBox="0 0 120 120" fill="none">
+        <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="#faf8f4"/>
+        <rect x="47" y="75" width="26" height="10" rx="5" fill="#14b8a6"/>
+      </svg>
+    </div>
+    <div class="outro-name" id="a5-name">Affiner</div>
+    <div class="outro-sub" id="a5-sub">Think messy. <span class="serif-it" style="color: #0f766e;">Prompt sharp.</span></div>
+    <div class="outro-link" id="a5-link">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.18-.02-2.14-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.07.78 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+      </svg>
+      <span>github.com/minicil625/Affiner</span>
+    </div>
+    <div class="outro-quiet" id="a5-quiet">Free &middot; Private &middot; Windows</div>
+  </section>
+</div>
+
+<script>
+(() => {
+  const DURATION = 40.0;
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, p) => a + (b - a) * p;
+  const prog = (t, s, d) => clamp((t - s) / d, 0, 1);
+  const easeOutQuart = (x) => 1 - Math.pow(1 - x, 4);
+  const easeInOutSine = (x) => -(Math.cos(Math.PI * x) - 1) / 2;
+  const easeInOutCubic = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+
+  function smoothSpring(dt, w = 8.8, z = 0.90) {
+    if (dt <= 0) return 0;
+    if (dt > 2.2) return 1;
+    const wd = w * Math.sqrt(Math.max(0.001, 1 - z * z));
+    return 1 - Math.exp(-z * w * dt) * (Math.cos(wd * dt) + (z * w / wd) * Math.sin(wd * dt));
+  }
+
+  function springTrack(t, states, w = 8.8, z = 0.90) {
+    let val = states[0][1];
+    for (let i = 1; i < states.length; i++) {
+      if (t >= states[i][0]) val += (states[i][1] - val) * smoothSpring(t - states[i][0], w, z);
+    }
+    return val;
+  }
+
+  // Build per-character masked spans for kinetic typography ("Messy thoughts." & "Just speak.")
+  function buildCharTitle(containerId, parts) {
+    const el = document.getElementById(containerId);
+    const chars = [];
+    for (const part of parts) {
+      const group = document.createElement("span");
+      if (part.cls) group.className = part.cls;
+      for (const ch of part.text) {
+        if (ch === " ") {
+          const sp = document.createElement("span");
+          sp.innerHTML = "&nbsp;";
+          group.appendChild(sp);
+        } else {
+          const m = document.createElement("span");
+          m.className = "ch-mask";
+          const s = document.createElement("span");
+          s.className = "ch";
+          s.textContent = ch;
+          m.appendChild(s);
+          group.appendChild(m);
+          chars.push(s);
+        }
+      }
+      el.appendChild(group);
+    }
+    return chars;
+  }
+
+  const a1Chars = buildCharTitle("a1-title", [
+    { text: "Messy " },
+    { text: "thoughts.", cls: "serif-it" },
+  ]);
+
+  const a3Chars = buildCharTitle("a3-title", [
+    { text: "Just " },
+    { text: "speak.", cls: "serif-it" },
+  ]);
+
+  function animateChars(chars, t, startT, stagger = 0.036, dur = 0.56) {
+    chars.forEach((ch, idx) => {
+      const p = easeOutQuart(prog(t, startT + idx * stagger, dur));
+      const bl = (1 - p) * 5;
+      ch.style.opacity = p.toFixed(3);
+      ch.style.transform = `translateY(${((1 - p) * 105).toFixed(1)}%) rotate(${((1 - p) * 5.5).toFixed(2)}deg) scale(${lerp(0.92, 1, p).toFixed(3)})`;
+      ch.style.filter = bl > 0.15 ? `blur(${bl.toFixed(1)}px)` : "none";
+    });
+  }
+
+  // Section 1 misspelled/messy prompt tokens (appears faster, containerless!)
+  const draftTokens = [
+    { t: "uh", u: true }, { t: " make a " },
+    { t: "logn", u: true }, { t: " page " },
+    { t: "wait", u: true }, { t: " add " },
+    { t: "gogle", u: true },
+  ];
+  const draftLen = draftTokens.reduce((a, b) => a + b.t.length, 0);
+  function renderDraft(chars, showCaret) {
+    let rem = chars, html = "";
+    for (const tok of draftTokens) {
+      if (rem <= 0) break;
+      const slice = tok.t.slice(0, rem);
+      rem -= slice.length;
+      html += tok.u ? `<span class="typo-u">${slice}</span>` : slice;
+    }
+    if (showCaret) html += '<span class="soft-caret"></span>';
+    return html;
+  }
+
+  const act1 = document.getElementById("act1");
+  const act2 = document.getElementById("act2");
+  const act5 = document.getElementById("act5");
+  const darkCurtain = document.getElementById("dark-curtain");
+  const creamCurtain = document.getElementById("cream-curtain");
+  const flowStage = document.getElementById("flow-stage");
+  const spokenToks = [...document.querySelectorAll("#spoken-stream .sp-tok")];
+
+  function showAct(el, t, s, e, iD = 0.55, oD = 0.45) {
+    if (t < s - 0.05 || t > e + 0.05) {
+      el.style.opacity = "0";
+      el.style.visibility = "hidden";
+      return false;
+    }
+    el.style.visibility = "visible";
+    const op = Math.min(easeOutQuart(prog(t, s, iD)), 1 - easeInOutSine(prog(t, e - oD, oD)));
+    el.style.opacity = op.toFixed(4);
+    el.style.transform = `scale(${lerp(0.988, 1.01, prog(t, s, e - s)).toFixed(4)})`;
+    return true;
+  }
+
+  // =========================================================================
+  // MAIN DETERMINISTIC ENGINE: window.renderAt(t)
+  // =========================================================================
+  window.renderAt = function renderAt(t) {
+    t = clamp(t, 0, DURATION);
+
+    // -----------------------------------------------------------------------
+    // SECTION 1: PER-CHARACTER "Messy thoughts." + FAST CONTAINERLESS TYPING
+    // -----------------------------------------------------------------------
+    if (showAct(act1, t, 0.0, 5.45, 0.25, 0.45)) {
+      animateChars(a1Chars, t, 0.08, 0.036, 0.56);
+
+      // Faster typing right on the open warm cream canvas (0.95s -> 2.85s)
+      const typedEl = document.getElementById("a1-typed");
+      const showT = easeOutQuart(prog(t, 0.90, 0.35));
+      typedEl.style.opacity = showT.toFixed(3);
+      const count = Math.floor(easeInOutSine(prog(t, 0.95, 1.90)) * draftLen);
+      const caretOn = t > 0.90 && (t < 2.95 || Math.floor(t * 2.2) % 2 === 0);
+      typedEl.innerHTML = renderDraft(count, caretOn);
+    }
+
+    // -----------------------------------------------------------------------
+    // SECTION 2: TITLE PAUSE (UNCHANGED)
+    // -----------------------------------------------------------------------
+    if (t >= 4.90 && t <= 10.25) {
+      const up = easeInOutCubic(prog(t, 4.90, 0.72));
+      darkCurtain.style.display = "block";
+      darkCurtain.style.transform = `translateY(${(-up * 2040).toFixed(1)}px)`;
+    } else {
+      darkCurtain.style.display = "none";
+    }
+
+    if (showAct(act2, t, 5.40, 9.80, 0.48, 0.42)) {
+      const drawP = easeInOutCubic(prog(t, 5.50, 1.15));
+      const fillP = easeOutQuart(prog(t, 6.40, 0.65));
+      document.getElementById("a2-stroke").setAttribute("stroke-dashoffset", (420 * (1 - drawP)).toFixed(1));
+      document.getElementById("a2-stroke").setAttribute("opacity", (1 - fillP * 0.85).toFixed(3));
+      document.getElementById("a2-fill").setAttribute("opacity", fillP.toFixed(3));
+      document.getElementById("a2-bar").setAttribute("opacity", easeOutQuart(prog(t, 6.70, 0.5)).toFixed(3));
+
+      const np = easeOutQuart(prog(t, 5.85, 0.85));
+      const sp = easeOutQuart(prog(t, 6.45, 0.85));
+      document.getElementById("a2-name").style.transform = `translateY(${((1 - np) * 115).toFixed(1)}px)`;
+      document.getElementById("a2-sub").style.transform = `translateY(${((1 - sp) * 56).toFixed(1)}px)`;
+    }
+
+    if (t >= 9.35 && t <= 10.28) {
+      const cw = easeInOutCubic(prog(t, 9.35, 0.72));
+      creamCurtain.style.display = "block";
+      creamCurtain.style.transform = `translateY(${(-cw * 2040).toFixed(1)}px)`;
+    } else {
+      creamCurtain.style.display = "none";
+    }
+
+    // -----------------------------------------------------------------------
+    // SECTIONS 3 & 4: ONE CONTINUOUS SEAMLESS SHOT (9.7s - 34.3s)
+    // -----------------------------------------------------------------------
+    if (t >= 9.65 && t <= 34.40) {
+      flowStage.style.visibility = "visible";
+      const fOp = Math.min(easeOutQuart(prog(t, 9.75, 0.45)), 1 - easeInOutSine(prog(t, 33.75, 0.55)));
+      flowStage.style.opacity = fOp.toFixed(4);
+
+      // 3A. Per-character "Just speak." (9.90s -> 11.85s) morphing into Mic icon
+      const s3Wrap = document.getElementById("s3-headline-wrap");
+      if (t < 12.10) {
+        s3Wrap.style.visibility = "visible";
+        animateChars(a3Chars, t, 9.90, 0.042, 0.54);
+        const outP = easeInOutCubic(prog(t, 11.30, 0.52));
+        s3Wrap.style.opacity = (1 - outP).toFixed(3);
+        s3Wrap.style.transform = `scale(${lerp(1, 0.84, outP).toFixed(4)})`;
+        s3Wrap.style.filter = outP > 0.02 ? `blur(${(outP * 10).toFixed(1)}px)` : "none";
+      } else {
+        s3Wrap.style.visibility = "hidden";
+      }
+
+      // 3B & 3C. Centered Mic Icon -> Pressed -> Glides Left -> Fades smoothly as Section 4 centers prompt
+      const micRig = document.getElementById("mic-rig");
+      const micBtn = document.getElementById("mic-btn");
+      const micIn = smoothSpring(Math.max(0, t - 11.50), 9.5, 0.84);
+      const micFadeOut = 1 - easeInOutSine(prog(t, 18.55, 0.55));
+      const micOp = clamp(prog(t, 11.50, 0.35)) * micFadeOut;
+
+      if (micOp > 0.005) {
+        micRig.style.visibility = "visible";
+        micRig.style.opacity = micOp.toFixed(3);
+
+        // Glide left from center (540) to beside prompt (176), then drift subtly out at 18.55s
+        const glideLeft = smoothSpring(Math.max(0, t - 12.60), 7.8, 0.90);
+        const exitShift = easeInOutCubic(prog(t, 18.55, 0.55)) * -70;
+        const micX = lerp(540, 176, glideLeft) + exitShift;
+        micRig.style.left = `${micX.toFixed(1)}px`;
+
+        // Tactile Press Effect (held from 12.22s to 15.28s)
+        const pressDown = easeOutQuart(prog(t, 12.22, 0.16));
+        const releaseUp = easeOutQuart(prog(t, 15.28, 0.24));
+        const held = clamp(pressDown - releaseUp, 0, 1);
+
+        const baseScale = lerp(0.68, 1.0, micIn) * lerp(1.0, 0.78, glideLeft);
+        const pressScale = 1 - held * 0.13;
+        micBtn.style.transform = `scale(${(baseScale * pressScale).toFixed(4)})`;
+
+        // Warm crimson glow when pressed/listening, serene charcoal when idle, soft teal hint on release
+        if (held > 0.05) {
+          const r = Math.round(lerp(22, 185, held));
+          const g = Math.round(lerp(21, 28, held));
+          const b = Math.round(lerp(20, 28, held));
+          micBtn.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+          micBtn.style.boxShadow = `0 ${(22 - held * 12).toFixed(1)}px ${(54 - held * 22).toFixed(1)}px -10px rgba(185, 28, 28, ${(0.34 + held * 0.16).toFixed(3)}), 0 0 0 ${(held * 14).toFixed(1)}px rgba(220, 38, 38, ${(held * 0.14).toFixed(3)})`;
+        } else {
+          micBtn.style.backgroundColor = "#161514";
+          const doneRing = easeOutQuart(prog(t, 15.5, 0.4)) * (1 - prog(t, 18.4, 0.3));
+          micBtn.style.boxShadow = `0 22px 54px -12px rgba(22, 21, 20, 0.32), 0 0 0 ${(doneRing * 10).toFixed(1)}px rgba(15, 118, 110, ${(doneRing * 0.2).toFixed(3)})`;
+        }
+
+        // Concentric acoustic pulse rings while mic is held (12.25s -> 15.30s)
+        [document.getElementById("mic-r1"), document.getElementById("mic-r2")].forEach((ring, idx) => {
+          if (held > 0.15) {
+            const cyc = ((t - 12.25 + idx * 0.55) % 1.1) / 1.1;
+            const e = easeOutQuart(cyc);
+            ring.style.opacity = ((1 - e) * 0.55 * held).toFixed(3);
+            ring.style.transform = `scale(${lerp(0.85, 1.55, e).toFixed(3)})`;
+          } else {
+            ring.style.opacity = "0";
+          }
+        });
+      } else {
+        micRig.style.visibility = "hidden";
+      }
+
+      // 3D & 4A. Prompt Rig (starts beside mic @ left:292, width:696 -> smoothly centers @ left:110, width:860!)
+      const centerP = smoothSpring(Math.max(0, t - 18.60), 7.5, 0.92);
+      const pRig = document.getElementById("prompt-rig");
+      pRig.style.left = `${lerp(292, 110, centerP).toFixed(1)}px`;
+      pRig.style.width = `${lerp(696, 860, centerP).toFixed(1)}px`;
+      pRig.style.textAlign = centerP > 0.35 ? "center" : "left";
+
+      // Spoken stream (12.75s -> 16.0s): exact same animation without container!
+      const streamEl = document.getElementById("spoken-stream");
+      const streamFade = 1 - easeInOutSine(prog(t, 15.70, 0.36));
+      if (t >= 12.65 && t <= 16.15) {
+        streamEl.style.display = "flex";
+        streamEl.style.opacity = streamFade.toFixed(3);
+        spokenToks.forEach((tok, i) => {
+          const ap = easeOutQuart(prog(t, 12.75 + i * 0.24, 0.40));
+          const isF = tok.dataset.f === "1";
+          const drop = isF ? easeInOutCubic(prog(t, 15.30, 0.45)) : 0;
+          tok.style.opacity = (ap * (1 - drop)).toFixed(3);
+          tok.style.transform = `translateY(${((1 - ap) * 14).toFixed(1)}px)`;
+          tok.style.maxWidth = isF ? `${Math.round(lerp(140, 0, drop))}px` : "240px";
+        });
+      } else {
+        streamEl.style.display = "none";
+      }
+
+      // Clean prompt settles at 15.95s -> stays seamlessly into Section 4 -> selected -> Mode 1 -> morphs out into Mode 2 @ 24.75s!
+      const cleanWrap = document.getElementById("clean-prompt-wrap");
+      const cleanIn = easeOutQuart(prog(t, 15.95, 0.55));
+      const cleanOut = 1 - easeInOutCubic(prog(t, 24.55, 0.36));
+      const cleanOp = cleanIn * cleanOut;
+      if (cleanOp > 0.005) {
+        cleanWrap.style.visibility = "visible";
+        cleanWrap.style.opacity = cleanOp.toFixed(3);
+        const outBlur = (1 - cleanOut) * 10;
+        cleanWrap.style.filter = outBlur > 0.15 ? `blur(${outBlur.toFixed(1)}px)` : "none";
+        cleanWrap.style.transform = `translateY(${((1 - cleanIn) * 18 - (1 - cleanOut) * 18).toFixed(1)}px)`;
+      } else {
+        cleanWrap.style.visibility = "hidden";
+      }
+
+      // Live Selection Highlight Sweep across the prompt (19.15s -> 20.55s, releases softly when Clean activates @ 21.3s)
+      const selEl = document.getElementById("select-highlight");
+      const selSweep = easeInOutCubic(prog(t, 19.15, 1.20));
+      const selRelease = 1 - easeOutQuart(prog(t, 21.35, 0.45));
+      selEl.style.transform = `scaleX(${selSweep.toFixed(4)})`;
+      selEl.style.opacity = (clamp(prog(t, 19.12, 0.15)) * selRelease).toFixed(3);
+
+      // Subtle teal shimmer sweep when Mode 1 (Clean) activates (21.15s -> 22.0s)
+      const shEl = document.getElementById("clean-shimmer");
+      const shP = prog(t, 21.15, 0.85);
+      shEl.style.opacity = (shP > 0 && shP < 1 ? Math.sin(Math.PI * shP) * 0.9 : 0).toFixed(3);
+      shEl.style.transform = `translateX(${lerp(-180, 180, easeInOutCubic(shP)).toFixed(1)}px)`;
+
+      // 4B. Floating Mode Bar blooms cleanly above the prompt (20.65s -> 34.0s)
+      const mbWrap = document.getElementById("mode-bar-wrap");
+      const mbIn = smoothSpring(Math.max(0, t - 20.65), 8.5, 0.90);
+      mbWrap.style.opacity = easeOutQuart(prog(t, 20.65, 0.45)).toFixed(3);
+      mbWrap.style.transform = `translateY(${((1 - mbIn) * 26).toFixed(1)}px)`;
+
+      // Elastic smooth sliding capsule (leading edge slightly faster than trailing for subtle organic stretch!)
+      const modeStops = [[20.6, 0], [24.8, 1], [29.4, 2]];
+      const fastM = springTrack(t, modeStops, 11.5, 0.88);
+      const slowM = springTrack(t, modeStops, 7.6, 0.90);
+      const colW = 215.3;
+      const capL = 7 + Math.min(fastM, slowM) * colW;
+      const capR = 7 + (Math.max(fastM, slowM) + 1) * colW;
+      const cap = document.getElementById("mode-capsule");
+      cap.style.left = `${capL.toFixed(1)}px`;
+      cap.style.width = `${Math.max(colW, capR - capL).toFixed(1)}px`;
+
+      const activeM = t < 24.8 ? 1 : t < 29.4 ? 2 : 3;
+      [1, 2, 3].forEach((n) => {
+        document.getElementById(`mt-${n}`).style.color = activeM === n ? "#faf8f4" : "#78716c";
+      });
+
+      // Mode 2: Improved (24.85s -> 29.40s) — smooth line-by-line bloom right in place!
+      const impEl = document.getElementById("out-improved");
+      const impIn = easeOutQuart(prog(t, 24.85, 0.45));
+      const impOut = 1 - easeInOutCubic(prog(t, 29.15, 0.35));
+      const impOp = impIn * impOut;
+      if (impOp > 0.005) {
+        impEl.style.visibility = "visible";
+        impEl.style.opacity = impOp.toFixed(3);
+        const b2 = (1 - impOut) * 10;
+        impEl.style.filter = b2 > 0.15 ? `blur(${b2.toFixed(1)}px)` : "none";
+        ["il-1", "il-2", "il-3"].forEach((id, i) => {
+          const lp = easeOutQuart(prog(t, 24.95 + i * 0.26, 0.62));
+          const row = document.getElementById(id);
+          row.style.opacity = lp.toFixed(3);
+          row.style.transform = `translateY(${((1 - lp) * 20).toFixed(1)}px)`;
+        });
+      } else {
+        impEl.style.visibility = "hidden";
+      }
+
+      // Mode 3: JSON (29.45s -> 34.10s) — eye-catching curly-brace opening animation!
+      const jsonEl = document.getElementById("out-json");
+      const jIn = easeOutQuart(prog(t, 29.45, 0.45));
+      if (jIn > 0.005) {
+        jsonEl.style.visibility = "visible";
+        jsonEl.style.opacity = jIn.toFixed(3);
+        const openB = smoothSpring(Math.max(0, t - 29.50), 8.2, 0.88);
+        document.getElementById("jb-top").style.transform = `translateY(${((1 - openB) * 65).toFixed(1)}px)`;
+        document.getElementById("jb-bot").style.transform = `translateY(${((1 - openB) * -65).toFixed(1)}px)`;
+        ["jr-1", "jr-2", "jr-3"].forEach((id, i) => {
+          const rp = easeOutQuart(prog(t, 29.75 + i * 0.22, 0.55));
+          const row = document.getElementById(id);
+          row.style.opacity = rp.toFixed(3);
+          row.style.transform = `translateX(${((1 - rp) * -22).toFixed(1)}px)`;
+        });
+      } else {
+        jsonEl.style.visibility = "hidden";
+      }
+
+      // Quiet single-line mode caption beneath
+      const subCap = document.getElementById("mode-subcaption");
+      if (t < 21.1) {
+        subCap.style.opacity = "0";
+      } else if (activeM === 1) {
+        subCap.textContent = "Clean — fillers removed";
+        subCap.style.opacity = Math.min(easeOutQuart(prog(t, 21.25, 0.45)), 1 - prog(t, 24.5, 0.28)).toFixed(3);
+      } else if (activeM === 2) {
+        subCap.textContent = "Improved — ready for any AI";
+        subCap.style.opacity = Math.min(easeOutQuart(prog(t, 25.05, 0.45)), 1 - prog(t, 29.1, 0.28)).toFixed(3);
+      } else {
+        subCap.textContent = "JSON — structured spec";
+        subCap.style.opacity = easeOutQuart(prog(t, 29.65, 0.45)).toFixed(3);
+      }
+    } else {
+      flowStage.style.visibility = "hidden";
+      flowStage.style.opacity = "0";
+    }
+
+    // -----------------------------------------------------------------------
+    // SECTION 5: FINALE (UNCHANGED)
+    // -----------------------------------------------------------------------
+    if (showAct(act5, t, 34.15, 40.5, 0.72, 0.01)) {
+      const mP = smoothSpring(Math.max(0, t - 34.25), 7.5, 0.92);
+      const nP = easeOutQuart(prog(t, 34.55, 0.85));
+      const sP = easeOutQuart(prog(t, 34.95, 0.80));
+      const lP = smoothSpring(Math.max(0, t - 35.35), 7.5, 0.92);
+      const qP = easeOutQuart(prog(t, 35.85, 0.75));
+
+      document.getElementById("a5-mark").style.transform = `scale(${lerp(0.86, 1, mP).toFixed(4)})`;
+      document.getElementById("a5-name").style.transform = `translateY(${((1 - nP) * 32).toFixed(1)}px)`;
+      document.getElementById("a5-name").style.opacity = nP.toFixed(3);
+      document.getElementById("a5-sub").style.opacity = sP.toFixed(3);
+      document.getElementById("a5-sub").style.transform = `translateY(${((1 - sP) * 18).toFixed(1)}px)`;
+      document.getElementById("a5-link").style.opacity = easeOutQuart(prog(t, 35.35, 0.55)).toFixed(3);
+      document.getElementById("a5-link").style.transform = `translateY(${((1 - lP) * 22).toFixed(1)}px)`;
+      document.getElementById("a5-quiet").style.opacity = qP.toFixed(3);
+    }
+  };
+
+  window.renderAt(0.0);
+})();
+</script>
+</body>
+</html>
