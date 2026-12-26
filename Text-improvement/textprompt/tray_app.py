@@ -72,6 +72,7 @@ def prompt_add_vocabulary_word(
     vocab_file: Path,
     on_added: Callable[[str], None] | None = None,
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
+    before_write: Callable[[], None] | None = None,
 ) -> None:
     """Show a non-blocking Tkinter dialog to append a new term/alias to `vocabulary.txt`."""
     _shared_prompt_add_vocab(
@@ -79,6 +80,7 @@ def prompt_add_vocabulary_word(
         title="Add Word to Vocabulary — TextPrompt AI",
         prompt_text="Enter canonical term (e.g. 'FastAPI') or alias mapping (e.g. 'postgres => PostgreSQL'):",
         on_added=on_added,
+        before_write=before_write,
         ui_runner=ui_runner,
     )
 
@@ -118,6 +120,7 @@ class TrayApp:
         log_path: Path,
         ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
         on_vocab_added: Callable[[str], None] | None = None,
+        before_vocab_write: Callable[[], None] | None = None,
         get_idle_state: Callable[[], TrayState] | None = None,
     ) -> None:
         self.get_active_mode = get_active_mode
@@ -137,6 +140,7 @@ class TrayApp:
         self.log_path = log_path
         self.ui_runner = ui_runner
         self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
+        self.before_vocab_write = before_vocab_write
         self.get_idle_state = get_idle_state or (
             lambda: "idle" if self.get_privacy_flags()[0] else "offline"
         )
@@ -246,6 +250,7 @@ class TrayApp:
                     self.vocab_path,
                     self.on_vocab_added,
                     ui_runner=self.ui_runner,
+                    before_write=self.before_vocab_write,
                 ),
             ),
             MenuItem(

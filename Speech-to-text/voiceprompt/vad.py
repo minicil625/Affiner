@@ -94,7 +94,10 @@ class VADProcessor:
                 return None
             onnx_path = self._resolve_onnx_path()
             if onnx_path is None:
-                logger.debug("silero_vad.onnx not found; using deterministic NumPy energy VAD.")
+                logger.info(
+                    "silero_vad.onnx not found (run setup.ps1 to download); "
+                    "falling back to deterministic NumPy energy VAD."
+                )
                 self._silero_failed = True
                 return None
             try:

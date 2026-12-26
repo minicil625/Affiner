@@ -11,6 +11,7 @@ datas = [
     (str(PROJECT_ROOT / "vocabulary.txt"), "."),
     (str(PROJECT_ROOT / "shorthand.txt"), "."),
 ]
+datas += collect_data_files("promptcore")
 datas += collect_data_files("symspellpy")
 
 hiddenimports = (

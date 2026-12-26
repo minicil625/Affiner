@@ -476,4 +476,138 @@ def test_local_whisper_backend_configure_invalidates_cached_model() -> None:
     assert backend.model_name == "small.en"
 
 
+def test_incremental_stt_failed_chunk_is_retried_in_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voiceprompt.main as vp_main
+
+    orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
+    orch.settings.privacy.allow_cloud_text = False
+    orch.engine.settings = orch.settings
+
+    transcribed_calls: list[int] = []
+
+    def _fake_transcribe(
+        audio: np.ndarray | bytes,
+        vocab_prompt: str = "",
+        force_local: bool = False,
+        sample_rate: int = SAMPLE_RATE,
+    ) -> TranscriptResult:
+        idx = len(transcribed_calls)
+        transcribed_calls.append(idx)
+        return TranscriptResult(
+            text="second recovered chunk" if idx == 0 else "third trailing chunk",
+            backend="groq",
+            model="whisper-large-v3-turbo",
+            ms=12.0,
+            audio_seconds=1.0,
+        )
+
+    pasted: list[str] = []
+    monkeypatch.setattr(orch.stt_router, "transcribe", _fake_transcribe)
+    monkeypatch.setattr(
+        vp_main,
+        "inject_text",
+        lambda **kwargs: (pasted.append(kwargs["text"]) or True, 2.0),
+    )
+
+    t = np.linspace(0.0, 0.5, SAMPLE_RATE // 2, endpoint=False, dtype=np.float32)
+    speech = (0.25 * np.sin(2.0 * np.pi * 240.0 * t)).astype(np.float32)
+    prior_items = [
+        vp_main.IncrementalSegment(
+            transcript=TranscriptResult(text="first chunk", backend="groq", model="whisper-large-v3-turbo", audio_seconds=1.0)
+        ),
+        vp_main.IncrementalSegment(failed_audio=speech),
+    ]
+
+    res = orch.process_utterance(
+        audio=speech,
+        mode="clean_only",
+        prior_segments=prior_items,
+        target_hwnd=100,
+        target_proc_name="notepad.exe",
+        target_local_only=False,
+    )
+    assert res is not None
+    assert len(transcribed_calls) == 2
+    assert pasted and "First chunk second recovered chunk third trailing chunk." == pasted[0]
+    orch.stop()
+
+
+def test_single_call_gemini_mode3_accepts_windows_paths_and_quotes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    import voiceprompt.main as vp_main
+    from voiceprompt.stt.base import SingleCallResult
+    from voiceprompt.stt.gemini_audio import GeminiAudioBackend
+
+    orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
+    gem = orch.stt_router.backends["gemini"]
+    assert isinstance(gem, GeminiAudioBackend)
+
+    monkeypatch.setattr(orch.stt_router, "is_provider_available", lambda name: name == "gemini")
+    monkeypatch.setattr(orch.engine.router.rate_limiter, "has_capacity", lambda *a, **k: True)
+    monkeypatch.setattr(orch.engine.router.rate_limiter, "record_usage", lambda *a, **k: None)
+    monkeypatch.setattr(
+        gem,
+        "transcribe_and_refine",
+        lambda *a, **k: SingleCallResult(
+            transcript=r'Inspect C:\Users\Ben\app.py and check "status" field',
+            output=json.dumps(
+                {
+                    "goal": r'Inspect C:\Users\Ben\app.py and verify the "status" field.',
+                    "context": {"path": r"C:\Users\Ben\app.py"},
+                    "requirements": [r'Check "status" in C:\Users\Ben\app.py'],
+                    "constraints": {},
+                    "steps": ["Open file", "Inspect field"],
+                    "expected_output": "Verification summary",
+                }
+            ),
+            backend="gemini",
+            model="gemini-2.5-flash-lite",
+            ms=80.0,
+        ),
+    )
+
+    clip = np.ones(SAMPLE_RATE, dtype=np.float32) * 0.2
+    pair = orch._try_single_call_gemini(clip, "structured_json")
+    assert pair is not None
+    _tr, proc_res = pair
+    assert proc_res.path == "llm"
+    assert r"C:\\Users\\Ben\\app.py" in proc_res.output
+    orch.stop()
+
+
+def test_audio_recorder_require_stream_and_ptt_mask_key_on_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voiceprompt.hotkeys as vp_hotkeys
+
+    rec = AudioRecorder(config=RecordingConfig(post_roll_ms=0))
+    monkeypatch.setattr(rec, "ensure_stream", lambda: False)
+    assert rec.start(require_stream=True) is False
+    assert rec.is_recording is False
+
+    mask_calls: list[str] = []
+    events: list[vp_hotkeys.HotkeyEvent] = []
+    monkeypatch.setattr(vp_hotkeys, "send_start_menu_mask_key", lambda: mask_calls.append("mask"))
+
+    mgr = VoiceHotkeyManager(HotkeysConfig(push_to_talk="ctrl+win"), on_trigger=events.append)
+    with mgr._lock:
+        mgr._ptt_combo_down = True
+    mgr._on_ptt_hold_confirmed()
+    # Mask key is injected on ptt_start while Win is still held down
+    assert mask_calls == ["mask"]
+    assert [e.action for e in events] == ["ptt_start"]
+
+    mgr.handle_ptt_combo_state(combo_active=False, extra_key_pressed=False)
+    assert mask_calls == ["mask"]
+    assert [e.action for e in events] == ["ptt_start", "ptt_stop"]
+
+
+
 

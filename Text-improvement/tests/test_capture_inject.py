@@ -239,3 +239,34 @@ def test_tray_app_flash_timer_cancels_and_reverts_to_offline(tmp_path: Path) -> 
     assert tray._flash_timer is None
     assert tray._state == "refining"
     tray.stop()
+
+
+def test_textprompt_window_change_resets_tray_state_from_refining(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import textprompt.main as tp_main
+    from textprompt.text_capture import CaptureResult
+
+    orch = tp_main.TextPromptOrchestrator(project_dir=tmp_path)
+    orch.settings.privacy.allow_cloud_text = False
+    orch.engine.settings = orch.settings
+
+    monkeypatch.setattr(
+        tp_main,
+        "capture_selection",
+        lambda _s: CaptureResult(
+            text="pls fix app.py",
+            backup=ClipboardBackup(),
+            hwnd=12345,
+            process_name="notepad.exe",
+            local_only=True,
+            empty=False,
+        ),
+    )
+    monkeypatch.setattr(tp_main, "replace_selection", lambda **kwargs: (False, 1.5))
+
+    res = orch.handle_trigger_once("clean_only")
+    assert res is not None
+    assert orch.tray._state == "offline"
+    orch.stop()

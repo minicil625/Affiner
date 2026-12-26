@@ -30,16 +30,46 @@ if (-not (Get-Command "uv" -ErrorAction SilentlyContinue)) {
 }
 
 if ($WithLocalSTT) {
-    Write-Host "`n[1/2] Syncing Python workspace with '../promptcore' and optional [local-stt] (faster-whisper)..." -ForegroundColor Green
+    Write-Host "`n[1/3] Syncing Python workspace with '../promptcore' and optional [local-stt] (faster-whisper)..." -ForegroundColor Green
     uv sync --all-extras
 } else {
-    Write-Host "`n[1/2] Syncing Python workspace & editable '../promptcore' package (Cloud STT default)..." -ForegroundColor Green
+    Write-Host "`n[1/3] Syncing Python workspace & editable '../promptcore' package (Cloud STT default)..." -ForegroundColor Green
     uv sync --extra dev
     Write-Host "      Tip: Pass -WithLocalSTT (or run 'uv sync --extra local-stt') to install offline faster-whisper." -ForegroundColor Gray
 }
 
-# 2. Interactive Keyring Wizard (Service: PromptCore)
-Write-Host "`n[2/2] Configuring Shared Free-Tier API Keys (Service: PromptCore)" -ForegroundColor Green
+# 2. Download pinned Silero VAD v5.1.2 ONNX model (~2.3 MB, MIT license, no PyTorch)
+$ModelsDir = Join-Path $ProjectRoot "models"
+if (-not (Test-Path $ModelsDir)) {
+    New-Item -ItemType Directory -Path $ModelsDir | Out-Null
+}
+$VadPath = Join-Path $ModelsDir "silero_vad.onnx"
+$VadUrl = "https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx"
+$VadExpectedSha256 = "2623A2953F6FF3D2C1E61740C6CDB7168133479B267DFEF114A4A3CC5BDD788F"
+
+if (-not (Test-Path $VadPath)) {
+    Write-Host "`n[2/3] Downloading Silero VAD v5.1.2 ONNX model (~2.3 MB, MIT)..." -ForegroundColor Green
+    $VadTmp = "$VadPath.tmp"
+    try {
+        Invoke-WebRequest -Uri $VadUrl -OutFile $VadTmp -UseBasicParsing
+        $ActualHash = (Get-FileHash -Path $VadTmp -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($ActualHash -ne $VadExpectedSha256) {
+            Remove-Item -Path $VadTmp -Force -ErrorAction SilentlyContinue
+            throw "SHA-256 mismatch for silero_vad.onnx (expected $VadExpectedSha256, got $ActualHash)"
+        }
+        Move-Item -Path $VadTmp -Destination $VadPath -Force
+        Write-Host "      Verified & saved to $VadPath" -ForegroundColor Gray
+    } catch {
+        Remove-Item -Path $VadTmp -Force -ErrorAction SilentlyContinue
+        Write-Host "      [!] Could not download silero_vad.onnx ($($_.Exception.Message))." -ForegroundColor Yellow
+        Write-Host "          VoicePrompt will fall back to NumPy energy VAD until silero_vad.onnx is placed in models/." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "`n[2/3] Silero VAD ONNX model already present at $VadPath." -ForegroundColor Green
+}
+
+# 3. Interactive Keyring Wizard (Service: PromptCore)
+Write-Host "`n[3/3] Configuring Shared Free-Tier API Keys (Service: PromptCore)" -ForegroundColor Green
 Write-Host "      Keys are stored in Windows Credential Manager and shared with TextPrompt AI." -ForegroundColor Gray
 Write-Host "      Press ENTER to keep an existing key or skip a provider.`n" -ForegroundColor Gray
 

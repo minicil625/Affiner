@@ -106,6 +106,25 @@ class SingleInstanceLock(_SharedSingleInstanceLock):
         super().__init__(name=name)
 
 
+def _collect_json_strings(obj: object) -> str:
+    """Recursively join unescaped string keys/values from parsed JSON for span preservation checks."""
+    if isinstance(obj, str):
+        return obj
+    if isinstance(obj, list):
+        return "\n".join(_collect_json_strings(item) for item in obj)
+    if isinstance(obj, dict):
+        return "\n".join(f"{k}\n{_collect_json_strings(v)}" for k, v in obj.items())
+    return ""
+
+
+@dataclass(frozen=True)
+class IncrementalSegment:
+    """Ordered output of an incremental STT chunk: either a transcript or retained audio to retry."""
+
+    transcript: TranscriptResult | None = None
+    failed_audio: np.ndarray | None = None
+
+
 @dataclass(frozen=True)
 class UtteranceJob:
     """Immutable work item isolating target-window privacy and incremental STT per utterance."""
@@ -116,9 +135,9 @@ class UtteranceJob:
     target_hwnd: int
     target_proc_name: str
     target_local_only: bool
-    prior_segments: tuple[TranscriptResult, ...] = ()
+    prior_segments: tuple[TranscriptResult | IncrementalSegment, ...] = ()
     inc_thread: threading.Thread | None = None
-    inc_results: list[TranscriptResult] = field(default_factory=list)
+    inc_results: list[IncrementalSegment] = field(default_factory=list)
     inc_lock: threading.Lock | None = None
 
 
@@ -173,7 +192,7 @@ class VoicePromptOrchestrator:
         self._target_requires_admin: bool = False
         self._target_local_only: bool = False
         self._session_mode: ModeName = self.active_mode
-        self._session_inc_results: list[TranscriptResult] = []
+        self._session_inc_results: list[IncrementalSegment] = []
         self._session_inc_lock: threading.Lock = threading.Lock()
         self._session_inc_stop: threading.Event = threading.Event()
         self._session_inc_thread: threading.Thread | None = None
@@ -217,6 +236,7 @@ class VoicePromptOrchestrator:
             log_path=self.log_path,
             ui_runner=self.overlay.run_on_ui_thread,
             on_vocab_added=self._on_vocabulary_word_added,
+            before_vocab_write=lambda: self.watcher.suppress_file("vocabulary.txt"),
         )
         self.watcher = ConfigWatcher(
             project_dir=self.project_dir,
@@ -336,7 +356,7 @@ class VoicePromptOrchestrator:
     def _incremental_stt_worker(
         self,
         stop_event: threading.Event,
-        results: list[TranscriptResult],
+        results: list[IncrementalSegment],
         results_lock: threading.Lock,
         force_local: bool,
     ) -> None:
@@ -344,8 +364,8 @@ class VoicePromptOrchestrator:
         Task 1.4 — While recording is active, watch VAD every 250 ms.
         When >= 15 s of speech followed by a pause >= 500 ms is found, pop that audio prefix
         and transcribe it immediately in the background, passing the last ~30 words as context.
-        Uses session-local `stop_event`, `results`, `results_lock`, and `force_local` so
-        concurrent or subsequent recording sessions can never cross-contaminate.
+        If transcription fails transiently, retain the popped audio segment in order so
+        `process_utterance()` can retry it at utterance end without dropping speech.
         """
         while not stop_event.wait(timeout=0.25):
             if not self.recorder.is_recording or not self.settings.stt.incremental:
@@ -366,7 +386,11 @@ class VoicePromptOrchestrator:
                 continue
 
             with results_lock:
-                prev_tail = results[-1].text if results else ""
+                prev_tail = ""
+                for seg in reversed(results):
+                    if seg.transcript is not None and seg.transcript.text.strip():
+                        prev_tail = seg.transcript.text
+                        break
             v_prompt = build_vocab_prompt(self._vocab_prompt_list(), context_tail=prev_tail)
             try:
                 res = self.stt_router.transcribe(
@@ -377,10 +401,16 @@ class VoicePromptOrchestrator:
                 )
                 if res.text.strip():
                     with results_lock:
-                        results.append(res)
+                        results.append(IncrementalSegment(transcript=res))
                     logger.debug("Incremental STT segment transcribed (%d chars)", len(res.text))
             except Exception as exc:
-                logger.debug("Incremental STT segment skipped: %s", exc)
+                logger.warning(
+                    "Incremental STT segment failed (%s); retaining %.1fs audio for retry.",
+                    exc,
+                    trimmed.size / SAMPLE_RATE,
+                )
+                with results_lock:
+                    results.append(IncrementalSegment(failed_audio=trimmed))
 
     def start_recording_session(self, mode_override: str | None = None) -> None:
         """Start capturing microphone audio on Push-to-Talk press or Toggle start (Task 1.6)."""
@@ -407,7 +437,7 @@ class VoicePromptOrchestrator:
             self._target_local_only = local_only
             self._session_mode = session_mode
 
-            session_results: list[TranscriptResult] = []
+            session_results: list[IncrementalSegment] = []
             session_lock = threading.Lock()
             session_stop = threading.Event()
             self._session_inc_results = session_results
@@ -415,12 +445,16 @@ class VoicePromptOrchestrator:
             self._session_inc_stop = session_stop
             self._session_inc_thread = None
 
+            if not self.recorder.start(require_stream=True):
+                self.tray.set_state("error", flash_back_ms=1200)
+                self.sounds.play_error()
+                return
+
             # Pre-warm STT and LLM connections on PTT key down (§3 Speed #2, §4.7)
             self.stt_router.prewarm(force_local=local_only)
             if not local_only and self.settings.privacy.allow_cloud_text:
                 self.engine.prewarm(session_mode)
 
-            self.recorder.start()
             self.tray.set_state("recording")
             self.sounds.play_record_start()
             self.overlay.show_recording(f"Listening ({MODE_LABELS[session_mode]})")
@@ -601,12 +635,13 @@ class VoicePromptOrchestrator:
                 validated = StructuredPrompt.model_validate(parsed_obj)
                 if not validated.goal.strip():
                     return None
+                unescaped_leaves = _collect_json_strings(validated.model_dump())
+                if any(span not in unescaped_leaves for span in pipe_res.spans):
+                    return None
                 final_output = render_mode3_output(
                     validated,
                     wrap_json_fence=self.settings.modes.wrap_json_fence,
                 )
-                if any(span not in final_output for span in pipe_res.spans):
-                    return None
 
             pr = ProcessResult(
                 output=final_output,
@@ -629,7 +664,7 @@ class VoicePromptOrchestrator:
         self,
         audio: np.ndarray | None,
         mode: ModeName,
-        prior_segments: list[TranscriptResult] | None = None,
+        prior_segments: list[TranscriptResult | IncrementalSegment] | None = None,
         is_rerun: bool = False,
         *,
         target_hwnd: int | None = None,
@@ -640,7 +675,7 @@ class VoicePromptOrchestrator:
         Execute `VAD -> STT -> PromptEngine(input_type="transcript") -> inject_text` (Task 1.6).
         """
         t_start = time.perf_counter()
-        prior = list(prior_segments) if prior_segments else []
+        raw_prior = list(prior_segments) if prior_segments else []
         eff_hwnd = self._target_hwnd if target_hwnd is None else target_hwnd
         eff_proc = self._target_proc_name if target_proc_name is None else target_proc_name
         eff_local_only = self._target_local_only if target_local_only is None else target_local_only
@@ -651,17 +686,27 @@ class VoicePromptOrchestrator:
         self.tray.set_state("processing")
 
         try:
-            if is_rerun and prior:
-                combined_stt = prior[-1]
+            if is_rerun and raw_prior:
+                last_item = raw_prior[-1]
+                combined_stt = (
+                    last_item.transcript
+                    if isinstance(last_item, IncrementalSegment)
+                    else last_item
+                )
+                if combined_stt is None:
+                    self.overlay.hide_progress()
+                    self._update_tray_idle_badge()
+                    self._notify_user("No previous transcript to re-run", color="#f59e0b")
+                    return None
             else:
                 raw_arr = np.asarray(audio if audio is not None else np.zeros(0), dtype=np.float32).reshape(-1)
-                audio_s = float(raw_arr.size / SAMPLE_RATE) + sum(p.audio_seconds for p in prior)
+                audio_s = float(raw_arr.size / SAMPLE_RATE)
 
                 t_vad = time.perf_counter()
                 _has_speech, trimmed = self.vad.trim_if_speech(raw_arr, sample_rate=SAMPLE_RATE)
                 vad_s = time.perf_counter() - t_vad
 
-                if trimmed.size == 0 and not prior:
+                if trimmed.size == 0 and not raw_prior:
                     self._update_tray_idle_badge()
                     self.overlay.hide_progress()
                     self._notify_user("No speech detected", color="#f59e0b")
@@ -669,7 +714,7 @@ class VoicePromptOrchestrator:
 
                 # Optional Task 3.3 Single-Call Gemini mode when no prior incremental chunks exist
                 if (
-                    not prior
+                    not raw_prior
                     and self.settings.stt.single_call
                     and self.settings.stt.profile in ("stt_cloud", "stt_cloud_only")
                     and self.settings.stt.allow_cloud_audio
@@ -694,9 +739,34 @@ class VoicePromptOrchestrator:
                             target_proc_name=eff_proc,
                         )
 
+                # Resolve ordered incremental segments, retrying any chunk that failed transiently mid-dictation
+                resolved_prior: list[TranscriptResult] = []
+                for item in raw_prior:
+                    if isinstance(item, TranscriptResult):
+                        audio_s += item.audio_seconds
+                        resolved_prior.append(item)
+                    elif item.transcript is not None:
+                        audio_s += item.transcript.audio_seconds
+                        resolved_prior.append(item.transcript)
+                    elif item.failed_audio is not None and item.failed_audio.size > 0:
+                        audio_s += float(item.failed_audio.size / SAMPLE_RATE)
+                        self.overlay.show_progress("Transcribing…", delay_ms=150)
+                        prev_tail = resolved_prior[-1].text if resolved_prior else ""
+                        v_prompt = build_vocab_prompt(self._vocab_prompt_list(), context_tail=prev_tail)
+                        t_retry = time.perf_counter()
+                        retry_stt = self.stt_router.transcribe(
+                            item.failed_audio,
+                            vocab_prompt=v_prompt,
+                            force_local=eff_local_only,
+                            sample_rate=SAMPLE_RATE,
+                        )
+                        stt_s += time.perf_counter() - t_retry
+                        if retry_stt.text.strip():
+                            resolved_prior.append(retry_stt)
+
                 if trimmed.size > 0:
                     self.overlay.show_progress("Transcribing…", delay_ms=150)
-                    prev_tail = prior[-1].text if prior else ""
+                    prev_tail = resolved_prior[-1].text if resolved_prior else ""
                     v_prompt = build_vocab_prompt(self._vocab_prompt_list(), context_tail=prev_tail)
                     t_stt = time.perf_counter()
                     rem_stt = self.stt_router.transcribe(
@@ -705,23 +775,23 @@ class VoicePromptOrchestrator:
                         force_local=eff_local_only,
                         sample_rate=SAMPLE_RATE,
                     )
-                    stt_s = time.perf_counter() - t_stt
+                    stt_s += time.perf_counter() - t_stt
                     if rem_stt.text.strip():
-                        prior.append(rem_stt)
+                        resolved_prior.append(rem_stt)
 
-                if not prior:
+                if not resolved_prior:
                     self.overlay.hide_progress()
                     self._update_tray_idle_badge()
                     self._notify_user("No speech detected", color="#f59e0b")
                     return None
 
                 combined_stt = TranscriptResult(
-                    text=" ".join(p.text.strip() for p in prior if p.text.strip()).strip(),
-                    segments=[s for p in prior for s in p.segments],
-                    word_confidences=[w for p in prior for w in p.word_confidences],
-                    backend=prior[-1].backend,
-                    model=prior[-1].model,
-                    ms=sum(p.ms for p in prior),
+                    text=" ".join(p.text.strip() for p in resolved_prior if p.text.strip()).strip(),
+                    segments=[s for p in resolved_prior for s in p.segments],
+                    word_confidences=[w for p in resolved_prior for w in p.word_confidences],
+                    backend=resolved_prior[-1].backend,
+                    model=resolved_prior[-1].model,
+                    ms=sum(p.ms for p in resolved_prior),
                     audio_seconds=audio_s,
                 )
                 self._last_transcript = combined_stt
@@ -837,7 +907,7 @@ class VoicePromptOrchestrator:
             with self._busy_lock:
                 self._is_busy = True
             try:
-                prior: list[TranscriptResult] = list(job.prior_segments)
+                prior: list[TranscriptResult | IncrementalSegment] = list(job.prior_segments)
                 if job.inc_thread is not None and job.inc_thread.is_alive():
                     # Wait for any in-flight incremental STT HTTP call (up to 5.0 s) on the worker thread
                     job.inc_thread.join(timeout=5.0)
@@ -867,8 +937,11 @@ class VoicePromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting VoicePrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
-        if run_first_run_wizard_if_needed(force=False, config_path=self.config_path):
-            self.reload_all()
+        run_first_run_wizard_if_needed(
+            force=False,
+            config_path=self.config_path,
+            on_saved=self.reload_all,
+        )
         self.overlay.start()
         self.tray.start()
         self.watcher.start()

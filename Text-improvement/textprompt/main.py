@@ -156,6 +156,7 @@ class TextPromptOrchestrator:
             log_path=self.log_path,
             ui_runner=self.overlay.run_on_ui_thread,
             on_vocab_added=self._on_vocabulary_word_added,
+            before_vocab_write=lambda: self.watcher.suppress_file("vocabulary.txt"),
         )
         self.watcher = ConfigWatcher(
             project_dir=self.project_dir,
@@ -346,6 +347,8 @@ class TextPromptOrchestrator:
             else:
                 self.tray.set_state("done", flash_back_ms=900)
             self.sounds.play_done()
+        else:
+            self.tray.set_state(self.tray.get_idle_state())
 
         if proc_res.notice:
             self._notify_user(proc_res.notice, color="#3b82f6")
@@ -417,8 +420,7 @@ class TextPromptOrchestrator:
 
     def run(self) -> None:
         logger.info("Starting TextPrompt AI v1.1.0 (active_mode=%s)...", self.active_mode)
-        if run_first_run_wizard_if_needed(force=False):
-            self.reload_all()
+        run_first_run_wizard_if_needed(force=False, on_saved=self.reload_all)
         self.overlay.start()
         self.tray.start()
         self.watcher.start()

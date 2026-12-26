@@ -25,8 +25,13 @@ from promptcore.desktop.win32_keys import (
     MOD_NOREPEAT,
     MOD_SHIFT,
     MOD_WIN,
+    VK_CONTROL,
+    VK_LCONTROL,
     VK_LSHIFT,
+    VK_LWIN,
+    VK_RCONTROL,
     VK_RSHIFT,
+    VK_RWIN,
     VK_SHIFT,
     WM_HOTKEY,
     WM_QUIT,
@@ -212,6 +217,7 @@ class VoiceHotkeyManager:
         return is_key_pressed(VK_SHIFT) or is_key_pressed(VK_LSHIFT) or is_key_pressed(VK_RSHIFT)
 
     def _on_ptt_hold_confirmed(self) -> None:
+        should_mask_win = False
         with self._lock:
             if (
                 self._paused
@@ -222,6 +228,12 @@ class VoiceHotkeyManager:
                 return
             self._ptt_recording_started = True
             mode = self._ptt_one_shot_mode
+            if "win" in self.hotkeys_cfg.push_to_talk.lower():
+                should_mask_win = True
+        if should_mask_win:
+            # Inject neutral mask key (0xE8) while Win is still physically held down so
+            # releasing Win later will not open the Windows Start menu.
+            send_start_menu_mask_key()
         self._dispatch("ptt_start", mode)
 
     def handle_ptt_combo_state(
@@ -232,15 +244,14 @@ class VoiceHotkeyManager:
     ) -> None:
         """
         Core Push-to-Talk state machine (Task 1.6):
-          - When `combo_active` transitions True: starts a 120 ms timer before `ptt_start`.
+          - When `combo_active` transitions True: starts a 120 ms timer before `ptt_start`
+            (which also sends the Start-menu mask key `0xE8` while Win is held).
           - If `extra_key_pressed` is True while `combo_active` is True (e.g. `Ctrl+Win+D`):
             cancels the timer or dispatches `ptt_cancel` so Windows shortcuts work normally.
-          - When `combo_active` transitions False after recording started: sends the Start-menu
-            mask key (`0xE8`) and dispatches `ptt_stop`.
+          - When `combo_active` transitions False after recording started: dispatches `ptt_stop`.
         """
         dispatch_action: str | None = None
         dispatch_mode: str | None = None
-        should_mask_win = False
 
         with self._lock:
             if self._paused:
@@ -274,13 +285,9 @@ class VoiceHotkeyManager:
                     self._ptt_recording_started = False
                     dispatch_action = "ptt_stop"
                     dispatch_mode = self._ptt_one_shot_mode
-                    if "win" in self.hotkeys_cfg.push_to_talk.lower():
-                        should_mask_win = True
                 self._ptt_one_shot_mode = None
                 self._ptt_cancelled_by_extra_key = False
 
-        if should_mask_win:
-            send_start_menu_mask_key()
         if dispatch_action is not None:
             self._dispatch(dispatch_action, dispatch_mode)
 
@@ -317,7 +324,21 @@ class VoiceHotkeyManager:
                 vk = getattr(k, "vk", None)
                 return f"vk_{vk}" if vk is not None else str(k).lower()
 
+            def _reconcile_win32_modifiers() -> None:
+                """Drop stale modifier entries if OS dropped key-up (e.g. UAC / Win+L / elevated app)."""
+                if not IS_WINDOWS:
+                    return
+                if not (is_key_pressed(VK_CONTROL) or is_key_pressed(VK_LCONTROL) or is_key_pressed(VK_RCONTROL)):
+                    pressed_names.difference_update(("ctrl", "ctrl_l", "ctrl_r"))
+                elif not is_key_pressed(VK_RCONTROL):
+                    pressed_names.discard("ctrl_r")
+                if not (is_key_pressed(VK_LWIN) or is_key_pressed(VK_RWIN)):
+                    pressed_names.difference_update(("cmd", "cmd_l", "cmd_r"))
+                if not self._is_shift_held():
+                    pressed_names.difference_update(("shift", "shift_l", "shift_r"))
+
             def _evaluate_kb_ptt(new_key_id: str | None, is_down: bool) -> None:
+                _reconcile_win32_modifiers()
                 has_ctrl = any(k in pressed_names for k in ("ctrl", "ctrl_l", "ctrl_r"))
                 has_rctrl = "ctrl_r" in pressed_names
                 has_win = any(k in pressed_names for k in ("cmd", "cmd_l", "cmd_r"))

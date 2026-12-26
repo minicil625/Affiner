@@ -21,6 +21,7 @@ for rel_candidate in (
     if candidate.exists():
         datas.append((str(candidate), str(rel_candidate.parent)))
 
+datas += collect_data_files("promptcore")
 datas += collect_data_files("sounddevice")
 datas += collect_data_files("soundfile")
 

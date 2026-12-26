@@ -225,13 +225,38 @@ class ConfigWatcher:
         class _DebouncedReloadHandler(FileSystemEventHandler):
             def __init__(self) -> None:
                 super().__init__()
-                self._last_fired: dict[str, float] = {}
+                self._timers: dict[str, threading.Timer] = {}
                 self._suppressed_until: dict[str, float] = {}
+                self._stopped = False
                 self._lock = threading.Lock()
 
             def suppress(self, filename: str, duration_s: float = 0.8) -> None:
+                fname = filename.lower()
                 with self._lock:
-                    self._suppressed_until[filename.lower()] = time.monotonic() + duration_s
+                    self._suppressed_until[fname] = time.monotonic() + duration_s
+                    pending = self._timers.pop(fname, None)
+                    if pending is not None:
+                        pending.cancel()
+
+            def cancel_all(self) -> None:
+                with self._lock:
+                    self._stopped = True
+                    for pending in self._timers.values():
+                        pending.cancel()
+                    self._timers.clear()
+
+            def _fire(self, fname: str, src_path: Path, timer_ref: threading.Timer) -> None:
+                with self._lock:
+                    if self._stopped:
+                        return
+                    if self._timers.get(fname) is timer_ref:
+                        self._timers.pop(fname, None)
+                    if time.monotonic() < self._suppressed_until.get(fname, 0.0):
+                        return
+                try:
+                    cb(src_path)
+                except Exception as exc:
+                    logger.warning("Hot-reload callback error for %s: %s", src_path, exc)
 
             def _handle_path(self, raw_path: Any) -> None:
                 src_path = Path(str(raw_path))
@@ -240,16 +265,17 @@ class ConfigWatcher:
                     return
                 now = time.monotonic()
                 with self._lock:
-                    if now < self._suppressed_until.get(fname, 0.0):
+                    if self._stopped or now < self._suppressed_until.get(fname, 0.0):
                         return
-                    last = self._last_fired.get(fname, 0.0)
-                    if (now - last) < debounce:
-                        return
-                    self._last_fired[fname] = now
-                try:
-                    cb(src_path)
-                except Exception as exc:
-                    logger.warning("Hot-reload callback error for %s: %s", src_path, exc)
+                    existing = self._timers.pop(fname, None)
+                    if existing is not None:
+                        existing.cancel()
+                    timer: threading.Timer
+                    timer = threading.Timer(debounce, lambda: self._fire(fname, src_path, timer))
+                    timer.daemon = True
+                    timer.name = f"config-debounce-{fname}"
+                    self._timers[fname] = timer
+                    timer.start()
 
             def on_modified(self, event: FileSystemEvent) -> None:
                 if not event.is_directory:
@@ -278,6 +304,11 @@ class ConfigWatcher:
         logger.debug("Started watchdog ConfigWatcher on %s", self.project_dir)
 
     def stop(self) -> None:
+        if self._handler is not None:
+            try:
+                self._handler.cancel_all()
+            except Exception:
+                pass
         if self._observer is not None:
             try:
                 self._observer.stop()

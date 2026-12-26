@@ -117,6 +117,7 @@ def prompt_add_vocabulary_word(
     title: str,
     prompt_text: str,
     on_added: Callable[[str], None] | None = None,
+    before_write: Callable[[], None] | None = None,
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
 ) -> None:
     """
@@ -147,6 +148,8 @@ def prompt_add_vocabulary_word(
                 cleaned = entry_var.get().strip()
                 win.destroy()
                 if cleaned:
+                    if before_write:
+                        before_write()
                     with vocab_file.open("a", encoding="utf-8") as f:
                         f.write(f"\n{cleaned}\n")
                     if on_added:

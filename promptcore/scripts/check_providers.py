@@ -18,8 +18,8 @@ import yaml
 from promptcore.config import CoreSettings, get_appdata_dir
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
 from promptcore.llm.providers import PRESETS
-from promptcore.prompts.builder import build_system_prompt, build_user_message, extract_json_object
-from promptcore.prompts.schemas import StructuredPrompt
+from promptcore.prompts.builder import build_system_prompt, build_user_message
+from promptcore.prompts.schemas import StructuredPrompt, extract_json_object
 from promptcore.secrets import get as get_secret
 
 # Sample prompts of ~10, ~50, and ~150 words
@@ -92,6 +92,7 @@ def check_and_benchmark(
             continue
 
         # Benchmark fast model (Mode 1 streamed) and quality model (Mode 3 JSON)
+        last_headers: dict[str, str] = {}
         for role, model_name, mode, stream in [
             ("fast", prov_cfg.models.fast, "clean_only", True),
             ("quality", prov_cfg.models.quality, "structured_json", False),
@@ -100,7 +101,6 @@ def check_and_benchmark(
             totals: list[float] = []
             tps_list: list[float] = []
             json_ok = True
-            last_headers: dict[str, str] = {}
 
             sys_prompt = build_system_prompt(mode, "typed")  # type: ignore[arg-type]
             schema = StructuredPrompt.model_json_schema() if mode == "structured_json" else None

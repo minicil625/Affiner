@@ -166,11 +166,15 @@ class AudioRecorder:
             except Exception:
                 pass
 
-    def start(self) -> bool:
+    def start(self, *, require_stream: bool = False) -> bool:
         """
         Begin recording, prepending the ~300 ms pre-roll ring buffer (Task 1.1).
+        When `require_stream=True`, returns `False` without entering recording state if
+        the microphone `InputStream` cannot be opened.
         """
-        self.ensure_stream()
+        stream_ok = self.ensure_stream()
+        if require_stream and not stream_ok:
+            return False
         with self._lock:
             if self._recording:
                 return True
