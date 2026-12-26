@@ -168,7 +168,7 @@ for (let b = 0; b < beats; b++) {
   const bar = Math.floor(b / 4);
   const bib = b % 4;
   const ch = chords[bar % chords.length];
-  const quietMic = t > 12.2 && t < 15.6;
+  const quietMic = t > 12.05 && t < 15.35;
 
   if (!quietMic) {
     if (bib === 0 || bib === 2) addWarmPulse(t, 0.30);
@@ -187,23 +187,25 @@ for (let b = 0; b < beats; b++) {
 }
 
 // =========================================================================
-// Section 3: Just speak -> Mic icon -> Press -> Prompt beside mic (9.6s - 18.8s)
+// Section 3: Just speak -> Mic center -> Press -> Glide left -> Words -> Fillers merge (9.6s - 17.5s)
 // =========================================================================
 addGentleSwell(9.35, 0.55, 0.11, -1);
-addSoftPluck(11.40, 74, 0.09, 0);          // Text morphs to centered Mic icon
-addMicPress(12.25, 0.25);                  // Tactile mic press!
-addWarmChime(15.65, [69, 72, 76, 81], 0.10); // Spoken fillers collapse -> Clean sentence
+addSoftPluck(11.42, 74, 0.09, 0);          // Text morphs to centered Mic icon
+addMicPress(12.10, 0.25);                  // Tactile mic press!
+addGentleSwell(15.25, 0.45, 0.09, 1);      // Soft air swell as filler words smoothly merge out
 
 // =========================================================================
-// Section 4: Same Prompt Selected -> Clean / Improved / JSON (18.8s - 34.2s)
+// Section 4: Select raw sentence -> Press 1 (Clean) -> Press 2 (Improved) -> Press 3 (JSON) (17.5s - 34.2s)
 // =========================================================================
-addSoftPluck(19.15, 72, 0.085, -0.2);      // Selection sweep starts
-addSoftPluck(21.15, 74, 0.10, -0.2);       // Mode 1: Clean
-addWarmChime(21.30, [72, 76], 0.075);
-addSoftPluck(24.80, 76, 0.11, 0);          // Mode 2: Improved
-addWarmChime(24.95, [69, 74, 77], 0.085);
-addSoftPluck(29.40, 79, 0.11, 0.2);        // Mode 3: JSON bracket-open
-addWarmChime(29.55, [72, 76, 81], 0.09);
+addSoftPluck(17.55, 72, 0.085, -0.2);      // Selection sweep #1 starts across merged sentence
+addMicPress(19.15, 0.22);                  // Simulated Press #1 (Ctrl+Alt+1 -> Clean)
+addWarmChime(19.32, [69, 72, 76], 0.085);
+addSoftPluck(22.85, 74, 0.075, -0.1);      // Selection sweep #2 across Clean sentence
+addMicPress(23.60, 0.22);                  // Simulated Press #2 (Ctrl+Alt+2 -> Improved)
+addWarmChime(23.78, [69, 74, 77], 0.09);
+addSoftPluck(27.85, 76, 0.075, 0.1);       // Selection sweep #3 across Improved sentence
+addMicPress(28.60, 0.22);                  // Simulated Press #3 (Ctrl+Alt+3 -> JSON)
+addWarmChime(28.78, [72, 76, 81], 0.095);
 
 // =========================================================================
 // Section 5: Finale (34.2s - 40.0s)

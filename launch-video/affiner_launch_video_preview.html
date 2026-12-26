@@ -344,9 +344,9 @@
           <button type="button" data-jump="0.0" class="jump-btn"><span class="jump-time">00.0s</span>1 · Messy</button>
           <button type="button" data-jump="5.4" class="jump-btn"><span class="jump-time">05.4s</span>2 · Title</button>
           <button type="button" data-jump="9.8" class="jump-btn"><span class="jump-time">09.8s</span>3 · Mic &amp; Speak</button>
-          <button type="button" data-jump="18.8" class="jump-btn"><span class="jump-time">18.8s</span>4 · Select</button>
-          <button type="button" data-jump="24.8" class="jump-btn"><span class="jump-time">24.8s</span>Improved</button>
-          <button type="button" data-jump="29.4" class="jump-btn"><span class="jump-time">29.4s</span>JSON &amp; Outro</button>
+          <button type="button" data-jump="17.4" class="jump-btn"><span class="jump-time">17.4s</span>4 · Select &amp; Clean</button>
+          <button type="button" data-jump="23.0" class="jump-btn"><span class="jump-time">23.0s</span>Press · Improved</button>
+          <button type="button" data-jump="28.0" class="jump-btn"><span class="jump-time">28.0s</span>Press · JSON &amp; Outro</button>
         </div>
       </div>
 
@@ -459,13 +459,14 @@
     [0.10, () => chord([53, 57, 60, 64, 67], 2.5, 0.042)],
     [2.65, () => chord([50, 57, 60, 64, 67], 2.5, 0.04)],
     [5.40, () => { pulse(0.32); chord([65, 69, 72, 76], 2.2, 0.042); }],
-    [11.40, () => tone(74, 0.3, 0.07)],
-    [12.25, () => { pulse(0.28); tone(77, 0.22, 0.085); }],
-    [15.65, () => [69, 72, 76, 81].forEach((m, i) => scheduleAfter(i * 70, () => tone(m, 0.7, 0.06)))],
-    [19.15, () => tone(72, 0.28, 0.065)],
-    [21.15, () => tone(74, 0.35, 0.07)],
-    [24.80, () => tone(76, 0.35, 0.075)],
-    [29.40, () => [72, 76, 81].forEach((m, i) => scheduleAfter(i * 65, () => tone(m, 0.55, 0.065)))],
+    [11.42, () => tone(74, 0.3, 0.07)],
+    [12.10, () => { pulse(0.28); tone(77, 0.22, 0.085); }],
+    [17.55, () => tone(72, 0.28, 0.065)],
+    [19.15, () => { pulse(0.24); [69, 72, 76].forEach((m, i) => scheduleAfter(i * 65, () => tone(m, 0.55, 0.06))); }],
+    [22.85, () => tone(74, 0.25, 0.055)],
+    [23.60, () => { pulse(0.24); [69, 74, 77].forEach((m, i) => scheduleAfter(i * 65, () => tone(m, 0.55, 0.065))); }],
+    [27.85, () => tone(76, 0.25, 0.055)],
+    [28.60, () => { pulse(0.24); [72, 76, 81].forEach((m, i) => scheduleAfter(i * 65, () => tone(m, 0.55, 0.065))); }],
     [34.20, () => { pulse(0.3); chord([53, 57, 60, 64, 67, 72], 4.2, 0.048); }],
   ];
 

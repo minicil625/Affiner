@@ -49,7 +49,7 @@ def render_contact_sheet(
     if not scene_resolved.exists():
         raise FileNotFoundError(f"Scene HTML not found: {scene_resolved}")
 
-    timestamps = [0.55, 2.80, 7.60, 10.60, 12.10, 12.42, 14.60, 17.50, 20.15, 22.80, 27.20, 31.80]
+    timestamps = [11.95, 12.25, 14.40, 16.25, 18.70, 19.28, 21.00, 23.35, 23.75, 26.20, 28.75, 31.40]
     timestamps = [min(t, max(0.0, duration)) for t in timestamps]
 
     with tempfile.TemporaryDirectory(prefix="affiner_contact_") as tmp_name:
