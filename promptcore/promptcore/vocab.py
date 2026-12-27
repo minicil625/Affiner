@@ -76,6 +76,22 @@ AMBIGUOUS_ENGLISH_TERMS: Final[frozenset[str]] = frozenset(
         "next",
         "remix",
         "astro",
+        "react",
+        "cargo",
+        "sentry",
+        "tornado",
+        "convex",
+        "electron",
+        "drizzle",
+        "alpine",
+        "envoy",
+        "rollup",
+        "scoop",
+        "quart",
+        "playwright",
+        "sass",
+        "watchdog",
+        "angular",
     }
 )
 

@@ -158,14 +158,23 @@ class TrayApp:
             self._state = state
             icon = self._icon
             if flash_back_ms is not None:
+                timer_ref: list[threading.Timer | None] = [None]
+
                 def _revert(expected_state: TrayState = state) -> None:
                     with self._state_lock:
-                        if self._state != expected_state:
+                        if self._flash_timer is not timer_ref[0] or self._state != expected_state:
                             return
-                    self.set_state(self.get_idle_state())
+                        self._flash_timer = None
+                        next_state = self.get_idle_state()
+                        self._state = next_state
+                        cur_icon = self._icon
+                    if cur_icon is not None:
+                        with contextlib.suppress(Exception):
+                            cur_icon.icon = create_tray_icon_image(next_state)
 
                 t = threading.Timer(flash_back_ms / 1000.0, _revert)
                 t.daemon = True
+                timer_ref[0] = t
                 self._flash_timer = t
                 t.start()
         if icon is not None:

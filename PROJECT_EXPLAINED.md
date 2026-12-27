@@ -346,7 +346,7 @@ A naive spell-checker compares your word against all 82,000 dictionary words, wh
 A token is skipped if it is ≤ 2 letters, has inner capitals (`camelCase`), contains digits, is adjacent to alphanumeric characters (`v2`, `utf8`), or is a placeholder `⟦n⟧`. A suggestion is only accepted if it's close enough (distance 1 for short words, 2 for longer ones).
 
 #### Language guard
-If more than 40% of the words are unknown (or ≥ 4 candidate words with ≥ 75% unknown), the text is probably **not English** (e.g. Indonesian or Spanish). The spell-checker then stops, so it doesn't "fix" `tolong` into `long`, and it sets `non_english=True` so the AI is used instead.
+If more than 40% of candidate words have no confident English fix—or if a ≥ 4-word sentence has ≥ 2 unknown words and ≥ 70% weak-English tokens (neither common English nor a 1-edit fix to a very frequent English word)—the text is probably **not English** (e.g. Indonesian or Spanish). The spell-checker then stops, so it doesn't "fix" `tolong` into `long`, while still correcting typo-dense English prompts, and sets `non_english=True` so the AI is used instead.
 
 #### Lazy loading and safe JSON cache (`symspell.json`)
 - Building the SymSpell index takes a few seconds, so it happens in a **background thread** at startup ("lazy loading").

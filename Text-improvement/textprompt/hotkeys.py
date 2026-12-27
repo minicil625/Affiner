@@ -83,22 +83,24 @@ class HotkeyManager:
         self._thread_id: int | None = None
         self._pynput_listener: Any = None
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
 
     @property
     def paused(self) -> bool:
         return self._paused
 
     def set_paused(self, paused: bool) -> None:
-        with self._lock:
-            if self._paused == paused:
-                return
-            self._paused = paused
-            should_start = self._desired_running and not paused
-        if paused:
-            # Unregister OS hotkeys so foreground applications receive the keystrokes while paused
-            self._stop_listener_only()
-        elif should_start:
-            self._start_listener()
+        with self._lifecycle_lock:
+            with self._lock:
+                if self._paused == paused:
+                    return
+                self._paused = paused
+                should_start = self._desired_running and not paused
+            if paused:
+                # Unregister OS hotkeys so foreground applications receive the keystrokes while paused
+                self._stop_listener_only()
+            elif should_start:
+                self._start_listener()
         logger.info("Global hotkeys %s.", "paused" if paused else "resumed")
 
     def _action_table(self) -> list[tuple[int, str, str | None, str]]:
@@ -138,9 +140,11 @@ class HotkeyManager:
 
     def _stop_listener_only(self) -> None:
         self._stop_event.set()
+        with self._lock:
+            thread = self._thread
         if IS_WINDOWS:
             # Wait briefly for message queue initialization so PostThreadMessageW never races startup
-            if self._thread is not None and self._thread.is_alive():
+            if thread is not None and thread.is_alive():
                 self._loop_ready.wait(timeout=0.5)
             tid = self._thread_id
             if tid is not None:
@@ -160,29 +164,34 @@ class HotkeyManager:
             with contextlib.suppress(Exception):
                 self._pynput_listener.stop()
             self._pynput_listener = None
-        if self._thread is not None:
-            self._thread.join(timeout=1.5)
-            self._thread = None
-            self._thread_id = None
+        if thread is not None:
+            thread.join(timeout=1.5)
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
+                self._thread_id = None
 
     def start(self) -> None:
-        with self._lock:
-            self._desired_running = True
-        self._start_listener()
+        with self._lifecycle_lock:
+            with self._lock:
+                self._desired_running = True
+            self._start_listener()
 
     def stop(self) -> None:
-        with self._lock:
-            self._desired_running = False
-        self._stop_listener_only()
+        with self._lifecycle_lock:
+            with self._lock:
+                self._desired_running = False
+            self._stop_listener_only()
 
     def reload(self, new_cfg: HotkeysConfig) -> None:
         """Re-register shortcuts when `config.yaml` is hot-reloaded."""
-        self._stop_listener_only()
-        self.hotkeys_cfg = new_cfg
-        with self._lock:
-            should_start = self._desired_running and not self._paused
-        if should_start:
-            self._start_listener()
+        with self._lifecycle_lock:
+            self._stop_listener_only()
+            self.hotkeys_cfg = new_cfg
+            with self._lock:
+                should_start = self._desired_running and not self._paused
+            if should_start:
+                self._start_listener()
 
     def _run_loop(self) -> None:
         if not IS_WINDOWS:

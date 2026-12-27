@@ -85,8 +85,9 @@ class TextPromptOrchestrator:
     tray state, overlay pill, and live config hot-reload.
     """
 
-    def __init__(self, project_dir: Path | None = None) -> None:
+    def __init__(self, project_dir: Path | None = None, *, cli_notices_stderr: bool = False) -> None:
         self.project_dir = project_dir or get_user_config_dir()
+        self._cli_notices_stderr = cli_notices_stderr
         self.config_path = self.project_dir / "config.yaml"
         self.vocab_path = self.project_dir / "vocabulary.txt"
         self.shorthand_path = self.project_dir / "shorthand.txt"
@@ -174,6 +175,8 @@ class TextPromptOrchestrator:
 
     def _notify_user(self, message: str, color: str = "#f59e0b") -> None:
         logger.info("Notice: %s", message)
+        if self._cli_notices_stderr:
+            print(message, file=sys.stderr)
         self.overlay.show_toast(message, duration_ms=1500, color=color)
 
     def set_active_mode(self, mode: str) -> None:
@@ -521,7 +524,7 @@ def main() -> int:
         return 1
 
     try:
-        app = TextPromptOrchestrator()
+        app = TextPromptOrchestrator(cli_notices_stderr=bool(args.once))
         if args.once:
             try:
                 app.handle_trigger_once(args.once, sync_restore=True)  # type: ignore[arg-type]

@@ -45,19 +45,25 @@ def split_into_chunks(
         sep = raw_parts[i + 1] if (i + 1) < len(raw_parts) else ""
         i += 2
         if _word_count(seg) > max_chunk_words:
-            # Split oversized paragraph on sentence boundaries first, then word-boundary fallback
-            # for unpunctuated speech transcripts (>150 words).
-            sentences = _SENTENCE_SPLIT_RE.split(seg)
-            for s_idx, sent in enumerate(sentences):
-                s_sep = " " if s_idx < len(sentences) - 1 else sep
-                if _word_count(sent) > max_chunk_words:
-                    words = sent.split()
-                    for w_start in range(0, len(words), max_chunk_words):
-                        part = " ".join(words[w_start : w_start + max_chunk_words])
-                        w_sep = " " if (w_start + max_chunk_words) < len(words) else s_sep
-                        segments.append((part, w_sep))
-                else:
-                    segments.append((sent, s_sep))
+            # Split oversized paragraph on single newlines first (preserves multi-line bullet lists),
+            # then sentence boundaries, then word-boundary fallback for unpunctuated speech transcripts.
+            lines = seg.split("\n")
+            for l_idx, line in enumerate(lines):
+                l_sep = "\n" if l_idx < len(lines) - 1 else sep
+                if _word_count(line) <= max_chunk_words:
+                    segments.append((line, l_sep))
+                    continue
+                sentences = _SENTENCE_SPLIT_RE.split(line)
+                for s_idx, sent in enumerate(sentences):
+                    s_sep = " " if s_idx < len(sentences) - 1 else l_sep
+                    if _word_count(sent) > max_chunk_words:
+                        words = sent.split()
+                        for w_start in range(0, len(words), max_chunk_words):
+                            part = " ".join(words[w_start : w_start + max_chunk_words])
+                            w_sep = " " if (w_start + max_chunk_words) < len(words) else s_sep
+                            segments.append((part, w_sep))
+                    else:
+                        segments.append((sent, s_sep))
         else:
             segments.append((seg, sep))
 

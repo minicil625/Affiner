@@ -102,16 +102,25 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError("Could not parse a valid JSON object from model output")
 
 
-def load_custom_schema(schema_setting: str) -> dict[str, Any]:
-    """Load custom Mode 3 JSON schema if configured, otherwise return StructuredPrompt's schema."""
-    if not schema_setting or schema_setting == "default":
-        return StructuredPrompt.model_json_schema()
+def load_custom_schema_with_flag(schema_setting: str | Path) -> tuple[dict[str, Any], bool]:
+    """
+    Load custom Mode 3 JSON schema if configured and valid, returning `(schema_dict, is_custom)`.
+    Falls back to `(StructuredPrompt.model_json_schema(), False)` on missing or corrupt files.
+    """
+    if not schema_setting or str(schema_setting) == "default":
+        return StructuredPrompt.model_json_schema(), False
     path = Path(schema_setting)
-    if path.exists():
+    if path.is_file():
         try:
             parsed = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(parsed, dict):
-                return parsed
+                return parsed, True
         except (OSError, json.JSONDecodeError):
             pass
-    return StructuredPrompt.model_json_schema()
+    return StructuredPrompt.model_json_schema(), False
+
+
+def load_custom_schema(schema_setting: str | Path) -> dict[str, Any]:
+    """Load custom Mode 3 JSON schema if configured, otherwise return StructuredPrompt's schema."""
+    schema, _ = load_custom_schema_with_flag(schema_setting)
+    return schema

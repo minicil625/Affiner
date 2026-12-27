@@ -204,3 +204,41 @@ def test_undo_preserves_record_on_clipboard_failure_and_omits_excluded_apps(
         assert orch.undo_mgr.has_undo() is False
     finally:
         orch.stop()
+
+
+def test_typo_engine_corrects_typo_dense_english_without_non_english_false_positive(
+    shared_typo_engine: TypoEngine,
+) -> None:
+    out1, sig1 = shared_typo_engine.process_masked_text("wnt to chek teh servr")
+    assert sig1.non_english is False
+    assert out1 == "want to check the server"
+
+    out2, sig2 = shared_typo_engine.process_masked_text("plz chek teh confg fil")
+    assert sig2.non_english is False
+    assert out2 == "plz check the config file"
+
+    out3, sig3 = shared_typo_engine.process_masked_text("thn wnt grop fix")
+    assert sig3.non_english is False
+    assert out3 == "the want group fix"
+
+    out_es, sig_es = shared_typo_engine.process_masked_text("como esta para todo bien")
+    assert sig_es.non_english is True
+    assert out_es == "como esta para todo bien"
+
+
+def test_typo_engine_generation_guards_extra_dictionary_reload(tmp_path: Path) -> None:
+    extra = tmp_path / "custom_dict.txt"
+    extra.write_text("mycustomdomainword 500000000\n", encoding="utf-8")
+    eng = TypoEngine(
+        vocab=Vocabulary.from_file(None),
+        shorthand_keys=set(),
+        enabled=True,
+        lazy_load=False,
+        pickle_cache_path=tmp_path / "symspell.json",
+    )
+    gen_before = eng._load_generation
+    eng.set_enabled(True, extra_dictionaries=[str(extra)])
+    assert eng._load_generation == gen_before + 1
+    assert eng.wait_until_ready(timeout=15.0)
+    assert eng._is_known_word("mycustomdomainword") is True
+

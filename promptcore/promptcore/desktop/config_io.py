@@ -124,6 +124,7 @@ def _split_yaml_value_and_comment(rest: str) -> tuple[str, str]:
     """
     Split the remainder of a YAML `key: <rest>` line into `(value_part, trailing_comment_and_eol)`,
     ignoring `#` characters inside single- or double-quoted strings (e.g. `"#f59e0b"`).
+    Unquoted apostrophes (e.g. `don't # note`) do not start a single-quoted YAML string.
     """
     eol = ""
     if rest.endswith("\r\n"):
@@ -148,11 +149,21 @@ def _split_yaml_value_and_comment(rest: str) -> tuple[str, str]:
         if in_double and ch == "\\":
             escaped = True
             continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or body[idx - 1].isspace()):
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if in_double:
+            if ch == '"':
+                in_double = False
+            continue
+        # Only enter quoted state when the quote opens a YAML scalar/flow item
+        prev_ch = body[idx - 1] if idx > 0 else " "
+        if ch == "'" and (idx == 0 or prev_ch in (" ", "\t", "[", "{", ",", ":")):
+            in_single = True
+        elif ch == '"' and (idx == 0 or prev_ch in (" ", "\t", "[", "{", ",", ":")):
+            in_double = True
+        elif ch == "#" and (idx == 0 or prev_ch.isspace()):
             # Include leading whitespace before `#` in trailing comment
             ws_start = idx
             while ws_start > 0 and body[ws_start - 1] in (" ", "\t"):
@@ -160,6 +171,15 @@ def _split_yaml_value_and_comment(rest: str) -> tuple[str, str]:
             return body[:ws_start], body[ws_start:] + eol
 
     return body, eol
+
+
+def _is_block_child_line(line: str) -> bool:
+    """Return True if `line` is a deeper-indented YAML block child (4+ spaces or 2+ spaces `- `)."""
+    stripped = line.lstrip(" ")
+    if not stripped.strip() or stripped.startswith("#"):
+        return False
+    indent = len(line) - len(stripped)
+    return indent >= 4 or (indent >= 2 and stripped.startswith("- "))
 
 
 def save_config_field(
@@ -202,20 +222,36 @@ def save_config_field(
                         if not trailing.endswith(("\n", "\r")):
                             trailing += "\n"
                         sep = "" if prefix.endswith((" ", "\t")) else " "
+                        # Ensure whitespace precedes an inline `#` comment when old_val was empty
+                        if trailing.startswith("#"):
+                            trailing = f"  {trailing}"
                         lines[idx] = f"{prefix}{sep}{scalar_str}{trailing}"
                         # If the previous value was a block collection (empty inline value followed by
-                        # deeper-indented `- item` or nested key lines), drop those orphaned child lines.
+                        # deeper-indented `- item` or nested key lines), drop those orphaned child lines,
+                        # including intermediate blank/indented-comment lines that precede further children.
                         if not old_val.strip():
                             del_idx = idx + 1
                             while del_idx < len(lines):
                                 nxt = lines[del_idx]
-                                stripped_nxt = nxt.lstrip(" ")
-                                indent = len(nxt) - len(stripped_nxt)
-                                if stripped_nxt.startswith("#") or not stripped_nxt.strip():
-                                    break
-                                if indent >= 4 or (indent >= 2 and stripped_nxt.startswith("- ")):
+                                if _is_block_child_line(nxt):
                                     lines.pop(del_idx)
                                     continue
+                                stripped_nxt = nxt.lstrip(" ")
+                                indent = len(nxt) - len(stripped_nxt)
+                                if not stripped_nxt.strip() or (stripped_nxt.startswith("#") and indent >= 2):
+                                    # Look ahead: only consume blank/comment line if another block child follows
+                                    look = del_idx + 1
+                                    has_more_children = False
+                                    while look < len(lines):
+                                        s_look = lines[look].lstrip(" ")
+                                        if not s_look.strip() or (s_look.startswith("#") and (len(lines[look]) - len(s_look)) >= 2):
+                                            look += 1
+                                            continue
+                                        has_more_children = _is_block_child_line(lines[look])
+                                        break
+                                    if has_more_children:
+                                        lines.pop(del_idx)
+                                        continue
                                 break
                         replaced = True
                         break

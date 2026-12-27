@@ -124,6 +124,7 @@ class TrayApp:
         ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
         on_vocab_added: Callable[[str], None] | None = None,
         before_vocab_write: Callable[[], None] | None = None,
+        before_config_write: Callable[[], None] | None = None,
         get_idle_state: Callable[[], TrayState] | None = None,
     ) -> None:
         self.get_active_mode = get_active_mode
@@ -147,6 +148,7 @@ class TrayApp:
         self.ui_runner = ui_runner
         self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
         self.before_vocab_write = before_vocab_write
+        self.before_config_write = before_config_write
         self.get_idle_state = get_idle_state or (
             lambda: "offline" if (not self.get_privacy_flags()[0] and not self.get_privacy_flags()[1]) else "idle"
         )
@@ -165,14 +167,23 @@ class TrayApp:
             self._state = state
             icon = self._icon
             if flash_back_ms is not None:
+                timer_ref: list[threading.Timer | None] = [None]
+
                 def _revert(expected_state: TrayState = state) -> None:
                     with self._state_lock:
-                        if self._state != expected_state:
+                        if self._flash_timer is not timer_ref[0] or self._state != expected_state:
                             return
-                    self.set_state(self.get_idle_state())
+                        self._flash_timer = None
+                        next_state = self.get_idle_state()
+                        self._state = next_state
+                        cur_icon = self._icon
+                    if cur_icon is not None:
+                        with contextlib.suppress(Exception):
+                            cur_icon.icon = create_tray_icon_image(next_state)
 
                 t = threading.Timer(flash_back_ms / 1000.0, _revert)
                 t.daemon = True
+                timer_ref[0] = t
                 self._flash_timer = t
                 t.start()
         if icon is not None:
@@ -186,6 +197,8 @@ class TrayApp:
                 parent_root=root,
                 config_path=self.config_path,
                 on_saved=self.on_reload,
+                before_config_write=self.before_config_write,
+                wait=False,
             )
 
         if self.ui_runner:

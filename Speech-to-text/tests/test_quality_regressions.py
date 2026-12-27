@@ -120,11 +120,18 @@ def test_rerun_last_preserves_excluded_app_local_only_pin_and_explorer_fallback(
 
         # Case 2: Triggered via system tray menu (focus on explorer.exe) -> restores original target HWND
         monkeypatch.setattr(vp_main, "get_foreground_window_info", lambda: (1111, "explorer.exe", False))
-        orch.trigger_rerun_last()
+        orch.trigger_rerun_last(from_tray=True)
         job2 = orch._work_queue.get_nowait()
         assert job2.target_hwnd == 4242
         assert job2.target_proc_name == "KeePassXC.exe"
         assert job2.target_local_only is True
+
+        # Case 3: Triggered via hotkey while focused in File Explorer (explorer.exe) -> keeps explorer target
+        orch.trigger_rerun_last(from_tray=False)
+        job3 = orch._work_queue.get_nowait()
+        assert job3.target_hwnd == 1111
+        assert job3.target_proc_name == "explorer.exe"
+        assert job3.target_local_only is True
     finally:
         orch.stop()
 
@@ -275,3 +282,95 @@ def test_stt_guards_filter_dropped_segment_word_confidences() -> None:
     guarded = apply_stt_guards(tr)
     assert guarded.text == "Fix the bug"
     assert [w.word for w in guarded.word_confidences] == ["Fix", "the", "bug"]
+
+
+def test_stt_guards_preserve_tech_tokens_and_drop_leading_hallucination_words() -> None:
+    tr = TranscriptResult(
+        text="Thank you for watching Thank you for fixing main.py",
+        segments=[
+            SegmentInfo(
+                text="Thank you for watching",
+                start=0.0,
+                end=1.0,
+                avg_logprob=-0.2,
+                no_speech_prob=0.85,
+            ),
+            SegmentInfo(
+                text="Thank you for fixing main.py",
+                start=1.0,
+                end=2.5,
+                avg_logprob=-0.1,
+                no_speech_prob=0.05,
+            ),
+        ],
+        word_confidences=[
+            WordConfidence("Thank", 0.05),
+            WordConfidence("you", 0.05),
+            WordConfidence("for", 0.05),
+            WordConfidence("watching", 0.05),
+            WordConfidence("Thank", 0.99),
+            WordConfidence("you", 0.99),
+            WordConfidence("for", 0.99),
+            WordConfidence("fixing", 0.98),
+            WordConfidence("main.py", 0.45),
+        ],
+        audio_seconds=2.5,
+    )
+    guarded = apply_stt_guards(tr)
+    assert guarded.text == "Thank you for fixing main.py"
+    assert [(w.word, w.probability) for w in guarded.word_confidences] == [
+        ("Thank", 0.99),
+        ("you", 0.99),
+        ("for", 0.99),
+        ("fixing", 0.98),
+        ("main.py", 0.45),
+    ]
+
+
+def test_groq_retry_after_ignores_http_date_and_voice_hotkeys_pause_unregisters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _parse_retry_after({"retry-after": "Thu, 21 Mar 2026 07:28:00 GMT"}) == 60.0
+
+    mgr = VoiceHotkeyManager(HotkeysConfig(), on_trigger=lambda _e: None)
+    starts: list[str] = []
+    stops: list[str] = []
+    monkeypatch.setattr(mgr, "_start_listeners", lambda: starts.append("start"))
+    monkeypatch.setattr(mgr, "_stop_listeners_only", lambda: stops.append("stop"))
+
+    mgr.start()
+    assert starts == ["start"]
+    mgr.set_paused(True)
+    assert stops == ["stop"]
+    mgr.reload(HotkeysConfig())
+    assert len(starts) == 1  # stays paused across reload
+    mgr.set_paused(False)
+    assert len(starts) == 2
+
+
+def test_voice_busy_behavior_ignore_blocks_while_job_queued(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import voiceprompt.main as vp_main
+
+    orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
+    try:
+        orch.settings.ui.busy_behavior = "ignore"
+        orch._last_transcript = TranscriptResult(text="hello world", backend="local_light")
+        monkeypatch.setattr(vp_main, "get_foreground_window_info", lambda: (100, "notepad.exe", False))
+
+        orch.trigger_rerun_last()
+        assert orch._work_queue.qsize() == 1
+
+        # While job 1 is still queued (worker hasn't even dequeued it yet), a second trigger is ignored
+        orch.trigger_rerun_last()
+        assert orch._work_queue.qsize() == 1
+
+        # Once drained, a new trigger succeeds
+        _ = orch._work_queue.get_nowait()
+        orch.trigger_rerun_last()
+        assert orch._work_queue.qsize() == 1
+    finally:
+        orch.stop()
+

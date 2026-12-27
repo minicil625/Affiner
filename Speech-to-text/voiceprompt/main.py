@@ -230,7 +230,7 @@ class VoicePromptOrchestrator:
             toggle_exclude_training=self._toggle_exclude_training,
             is_paused=lambda: self.hotkeys.paused,
             toggle_pause=lambda: self.hotkeys.set_paused(not self.hotkeys.paused),
-            on_rerun_last=self.trigger_rerun_last,
+            on_rerun_last=lambda: self.trigger_rerun_last(from_tray=True),
             on_reload=self.reload_all,
             on_quit=self.stop,
             config_path=self.config_path,
@@ -239,6 +239,7 @@ class VoicePromptOrchestrator:
             ui_runner=self.overlay.run_on_ui_thread,
             on_vocab_added=self._on_vocabulary_word_added,
             before_vocab_write=lambda: self.watcher.suppress_file("vocabulary.txt"),
+            before_config_write=lambda: self.watcher.suppress_file("config.yaml"),
         )
         self.watcher = ConfigWatcher(
             project_dir=self.project_dir,
@@ -449,7 +450,7 @@ class VoicePromptOrchestrator:
     def start_recording_session(self, mode_override: str | None = None) -> None:
         """Start capturing microphone audio on Push-to-Talk press or Toggle start (Task 1.6)."""
         with self._busy_lock:
-            if self._is_busy and self.settings.ui.busy_behavior == "ignore":
+            if (self._is_busy or not self._work_queue.empty()) and self.settings.ui.busy_behavior == "ignore":
                 self.overlay.show_toast("Busy processing…", duration_ms=700, color="#f59e0b")
                 return
 
@@ -538,12 +539,13 @@ class VoicePromptOrchestrator:
 
         self.sounds.play_record_stop()
         self.overlay.hide_progress()
-        self._work_queue.put(job)
+        with self._busy_lock:
+            self._work_queue.put(job)
 
-    def trigger_rerun_last(self) -> None:
+    def trigger_rerun_last(self, *, from_tray: bool = False) -> None:
         """Task 3.4 — Re-run the last transcript in the active mode without calling STT again."""
         with self._busy_lock:
-            if self._is_busy and self.settings.ui.busy_behavior == "ignore":
+            if (self._is_busy or not self._work_queue.empty()) and self.settings.ui.busy_behavior == "ignore":
                 self.overlay.show_toast("Busy processing…", duration_ms=700, color="#f59e0b")
                 return
         last_tr = self._last_transcript
@@ -555,8 +557,8 @@ class VoicePromptOrchestrator:
             self._notify_user("Run VoicePrompt as admin to use in this window", color="#ef4444")
             return
         # When invoked from the system tray menu, focus is on explorer.exe (taskbar); fall back
-        # to the original utterance's target window so paste lands back where the user was typing.
-        if proc_name.lower() == "explorer.exe" and self._last_target_hwnd:
+        # to the original utterance's target window without hijacking hotkeys in File Explorer.
+        if from_tray and proc_name.lower() == "explorer.exe" and self._last_target_hwnd:
             hwnd = self._last_target_hwnd
             proc_name = self._last_target_proc_name
         # Preserve local-only privacy pin if the original transcript came from an excluded app!
@@ -570,7 +572,8 @@ class VoicePromptOrchestrator:
             target_local_only=pinned_local,
             prior_segments=(last_tr,),
         )
-        self._work_queue.put(job)
+        with self._busy_lock:
+            self._work_queue.put(job)
 
     def _on_hotkey_event(self, event: HotkeyEvent) -> None:
         """
@@ -968,6 +971,14 @@ class VoicePromptOrchestrator:
                 if job.inc_thread is not None and job.inc_thread.is_alive():
                     # Wait for any in-flight incremental STT HTTP call (incl. Groq->Gemini failover)
                     job.inc_thread.join(timeout=12.0)
+                    if job.inc_thread.is_alive():
+                        logger.warning(
+                            "Incremental STT thread still running after 12s timeout; earlier speech segment may be omitted."
+                        )
+                        self._notify_user(
+                            "Earlier speech segment timed out — continuing with remaining audio",
+                            color="#f59e0b",
+                        )
                 if job.inc_lock is not None:
                     with job.inc_lock:
                         prior.extend(job.inc_results)
@@ -999,6 +1010,7 @@ class VoicePromptOrchestrator:
             force=False,
             config_path=self.config_path,
             on_saved=self.reload_all,
+            before_config_write=lambda: self.watcher.suppress_file("config.yaml"),
             ui_runner=self.overlay.run_on_ui_thread,
             wait=True,
         )

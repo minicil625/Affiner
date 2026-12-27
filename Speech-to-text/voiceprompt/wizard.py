@@ -53,6 +53,7 @@ def run_first_run_wizard_if_needed(
     parent_root: Any = None,
     config_path: Path | None = None,
     on_saved: Callable[[], None] | None = None,
+    before_config_write: Callable[[], None] | None = None,
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
     wait: bool = True,
 ) -> bool:
@@ -65,6 +66,8 @@ def run_first_run_wizard_if_needed(
     if configured and not force:
         return True
 
+    reload_threads: list[threading.Thread] = []
+
     if parent_root is None and ui_runner is not None:
         done = threading.Event()
         opened: list[bool] = [False]
@@ -75,7 +78,9 @@ def run_first_run_wizard_if_needed(
                     parent_root=root,
                     config_path=config_path,
                     on_saved=on_saved,
+                    before_config_write=before_config_write,
                     on_close=done.set,
+                    reload_threads=reload_threads,
                 )
                 if not opened[0]:
                     done.set()
@@ -87,13 +92,21 @@ def run_first_run_wizard_if_needed(
             return False
         if wait:
             done.wait()
+            for t in reload_threads:
+                t.join(timeout=5.0)
         return opened[0] or not wait
 
-    return _show_wizard_window(
+    opened_direct = _show_wizard_window(
         parent_root=parent_root,
         config_path=config_path,
         on_saved=on_saved,
+        before_config_write=before_config_write,
+        reload_threads=reload_threads,
     )
+    if wait:
+        for t in reload_threads:
+            t.join(timeout=5.0)
+    return opened_direct
 
 
 def _show_wizard_window(
@@ -101,7 +114,9 @@ def _show_wizard_window(
     parent_root: Any = None,
     config_path: Path | None = None,
     on_saved: Callable[[], None] | None = None,
+    before_config_write: Callable[[], None] | None = None,
     on_close: Callable[[], None] | None = None,
+    reload_threads: list[threading.Thread] | None = None,
 ) -> bool:
     try:
         import tkinter as tk
@@ -260,6 +275,8 @@ def _show_wizard_window(
             if val and set_key(prov_id, val):
                 saved_any = True
         selected_profile = profile_var.get()
+        if before_config_write is not None:
+            before_config_write()
         save_config_field(cfg_file, "stt", "profile", selected_profile)
         save_config_field(
             cfg_file,
@@ -276,7 +293,10 @@ def _show_wizard_window(
                 except Exception as exc:
                     logger.warning("Post-wizard reload callback failed: %s", exc)
 
-            threading.Thread(target=_run_reload, daemon=True, name="wizard-post-reload").start()
+            t = threading.Thread(target=_run_reload, daemon=True, name="wizard-post-reload")
+            if reload_threads is not None:
+                reload_threads.append(t)
+            t.start()
         if saved_any:
             messagebox.showinfo(
                 "Setup Complete",

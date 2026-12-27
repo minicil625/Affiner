@@ -90,6 +90,7 @@ class VoiceHotkeyManager:
         self.on_warning = on_warning
 
         self._paused = False
+        self._desired_running = False
         self._stop_event = threading.Event()
         self._loop_ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -98,6 +99,7 @@ class VoiceHotkeyManager:
         self._ptt_kb_listener: Any = None
         self._ptt_mouse_listener: Any = None
         self._lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
 
         # PTT state machine
         self._ptt_combo_down = False
@@ -112,18 +114,27 @@ class VoiceHotkeyManager:
 
     def set_paused(self, paused: bool) -> None:
         should_cancel = False
-        with self._lock:
-            self._paused = paused
+        with self._lifecycle_lock:
+            with self._lock:
+                if self._paused == paused:
+                    return
+                self._paused = paused
+                should_start = self._desired_running and not paused
+                if paused:
+                    if self._ptt_timer is not None:
+                        self._ptt_timer.cancel()
+                        self._ptt_timer = None
+                    if self._ptt_recording_started:
+                        should_cancel = True
+                    self._ptt_combo_down = False
+                    self._ptt_recording_started = False
+                    self._ptt_cancelled_by_extra_key = False
+                    self._ptt_one_shot_mode = None
             if paused:
-                if self._ptt_timer is not None:
-                    self._ptt_timer.cancel()
-                    self._ptt_timer = None
-                if self._ptt_recording_started:
-                    should_cancel = True
-                self._ptt_combo_down = False
-                self._ptt_recording_started = False
-                self._ptt_cancelled_by_extra_key = False
-                self._ptt_one_shot_mode = None
+                # Unregister Win32 hotkeys & stop PTT listeners so foreground apps receive shortcuts while paused
+                self._stop_listeners_only()
+            elif should_start:
+                self._start_listeners()
         logger.info("Global hotkeys %s.", "paused" if paused else "resumed")
         if should_cancel:
             # Force-dispatch ptt_cancel so an in-progress PTT recording never wedges when paused mid-hold
@@ -152,8 +163,10 @@ class VoiceHotkeyManager:
         except Exception as exc:
             logger.error("Error in hotkey trigger callback: %s", exc)
 
-    def start(self) -> None:
+    def _start_listeners(self) -> None:
         with self._lock:
+            if self._paused:
+                return
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
@@ -167,7 +180,7 @@ class VoiceHotkeyManager:
             )
             self._thread.start()
 
-    def stop(self) -> None:
+    def _stop_listeners_only(self) -> None:
         self._stop_event.set()
         with self._lock:
             if self._ptt_timer is not None:
@@ -177,8 +190,9 @@ class VoiceHotkeyManager:
             self._ptt_recording_started = False
             self._ptt_cancelled_by_extra_key = False
             self._ptt_one_shot_mode = None
+            thread = self._thread
         if IS_WINDOWS:
-            if self._thread is not None and self._thread.is_alive():
+            if thread is not None and thread.is_alive():
                 self._loop_ready.wait(timeout=0.5)
             tid = self._thread_id
             if tid is not None:
@@ -201,16 +215,34 @@ class VoiceHotkeyManager:
         self._pynput_hotkeys = None
         self._ptt_kb_listener = None
         self._ptt_mouse_listener = None
-        if self._thread is not None:
-            self._thread.join(timeout=1.5)
-            self._thread = None
-            self._thread_id = None
+        if thread is not None:
+            thread.join(timeout=1.5)
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
+                self._thread_id = None
+
+    def start(self) -> None:
+        with self._lifecycle_lock:
+            with self._lock:
+                self._desired_running = True
+            self._start_listeners()
+
+    def stop(self) -> None:
+        with self._lifecycle_lock:
+            with self._lock:
+                self._desired_running = False
+            self._stop_listeners_only()
 
     def reload(self, new_cfg: HotkeysConfig) -> None:
         """Re-register shortcuts when `config.yaml` is hot-reloaded."""
-        self.stop()
-        self.hotkeys_cfg = new_cfg
-        self.start()
+        with self._lifecycle_lock:
+            self._stop_listeners_only()
+            self.hotkeys_cfg = new_cfg
+            with self._lock:
+                should_start = self._desired_running and not self._paused
+            if should_start:
+                self._start_listeners()
 
     def _is_shift_held(self) -> bool:
         return is_key_pressed(VK_SHIFT) or is_key_pressed(VK_LSHIFT) or is_key_pressed(VK_RSHIFT)

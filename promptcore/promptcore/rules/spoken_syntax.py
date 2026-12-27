@@ -91,8 +91,9 @@ _DOUBLE_DASH_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
-# English stopwords that indicate prose (e.g. "add a hyphen in", "replace the underscore with",
-# "remove the slash from") rather than spoken CLI flags or path/identifier tokens.
+# English stopwords, adjectives, and verbs that indicate prose (e.g. "add a hyphen in",
+# "trailing slash breaks routing", "leading underscore means private", "double dash creates a flag")
+# rather than spoken CLI flags or path/identifier tokens.
 _PROSE_STOPWORDS: Final[frozenset[str]] = frozenset(
     {
         "a", "an", "the", "in", "on", "at", "to", "for", "with", "from", "by", "of",
@@ -102,6 +103,10 @@ _PROSE_STOPWORDS: Final[frozenset[str]] = frozenset(
         "old", "one", "our", "out", "put", "say", "see", "she", "too", "two", "use",
         "way", "who", "did", "get", "that", "this", "your", "their", "any", "each",
         "every", "into", "onto", "over", "under", "after", "before", "between", "without",
+        "trailing", "leading", "forward", "back", "extra", "single", "double",
+        "breaks", "means", "creates", "causes", "makes", "allows", "needs", "takes",
+        "gives", "shows", "indicates", "signals", "marks", "starts", "ends", "followed",
+        "key", "keys", "char", "character", "symbol", "sign", "mark",
     }
 )
 
@@ -204,13 +209,15 @@ def convert_spoken_syntax(text: str) -> str:
     def _double_dash_repl(match: re.Match[str]) -> str:
         p1 = match.group(1).lower()
         p2 = match.group(2)
+        if p1 in _PROSE_STOPWORDS and not p2:
+            return match.group(0)
         if p2:
             return f"--{p1}-{p2.lower()}"
         return f"--{p1}"
 
     def _single_dash_repl(match: re.Match[str]) -> str:
         flag = match.group(1)
-        # Never turn prose like "a hyphen in the title" into "a -in the title"
+        # Never turn prose like "a hyphen in the title" or "use hyphen key" into "-in"/"-key"
         if flag.lower() in _PROSE_STOPWORDS and len(flag) >= 2:
             return match.group(0)
         before = out[: match.start()].rstrip()

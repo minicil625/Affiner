@@ -93,7 +93,7 @@ _DETECTORS: Final[list[tuple[str, re.Pattern[str]]]] = [
     (
         "cli_flag",
         re.compile(
-            r"""(?:(?<=^)|(?<=[\s(\[]))(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,\)]+))?|-[A-Za-z0-9]{1,3}\b)"""
+            r"""(?:(?<=^)|(?<=[\s(\[]))(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,\)]+(?<![.,;:!?])))?|-[A-Za-z0-9]{1,3}\b)"""
         ),
     ),
     # 9. Semantic versions & hex literals (e.g., v1.2.3, 3.11.4-rc1, 0xDEADBEEF)
@@ -127,6 +127,12 @@ _DETECTORS: Final[list[tuple[str, re.Pattern[str]]]] = [
         ),
     ),
 ]
+
+# Internal private-use sentinels used to escape literal user-supplied `⟦` / `⟧` during masking
+# so they never collide with synthetic placeholder indices in `verify()`, `unmask()`, or code fences.
+_ESC_OPEN: Final[str] = "\uE000"
+_ESC_CLOSE: Final[str] = "\uE001"
+_ESC_LITERAL_RE: Final[re.Pattern[str]] = re.compile(r"\uE000\d+\uE001|[\uE000\uE001]")
 
 
 @dataclass
@@ -164,10 +170,13 @@ def mask(
 
     skip_lower = {s.lower() for s in skip_identifiers} if skip_identifiers else set()
 
-    # Escape any literal user-supplied `⟦n⟧` sequences on initial mask pass so they can never
-    # collide with our synthetic placeholder indices or trigger IndexError in chunking/verify().
-    if existing_spans is None and PLACEHOLDER_RE.search(state.text):
-        state.text = PLACEHOLDER_RE.sub(lambda m: state.add_span(m.group(0)), state.text)
+    # Escape any literal user-supplied `⟦` / `⟧` characters on the initial pass BEFORE
+    # running detectors so code fences containing `⟦0⟧` are still masked cleanly and literal
+    # `⟦n⟧` sequences never collide with synthetic placeholder indices in `verify()` / `unmask()`.
+    escaped_literals = False
+    if existing_spans is None and (OPEN_BRACKET in state.text or CLOSE_BRACKET in state.text):
+        state.text = state.text.replace(OPEN_BRACKET, _ESC_OPEN).replace(CLOSE_BRACKET, _ESC_CLOSE)
+        escaped_literals = True
 
     for kind, pattern in _DETECTORS:
         def _replacer(match: re.Match[str], _kind: str = kind) -> str:
@@ -183,32 +192,44 @@ def mask(
 
         state.text = pattern.sub(_replacer, state.text)
 
+    # Wrap any remaining escaped literal `⟦n⟧` / `⟦` / `⟧` outside already-masked spans
+    # so the LLM only ever sees clean `⟦idx⟧` placeholders, never raw private-use sentinels.
+    if escaped_literals and (_ESC_OPEN in state.text or _ESC_CLOSE in state.text):
+        state.text = _ESC_LITERAL_RE.sub(lambda m: state.add_span(m.group(0)), state.text)
+
     return state
 
 
 def unmask(text: str, spans: list[str]) -> str:
     """
     Restore all `⟦n⟧` placeholders back to their original text.
-    Performs up to 3 passes in case a span added incrementally references an earlier placeholder.
+    Performs up to 3 passes in case a span added incrementally references an earlier placeholder,
+    then restores any escaped literal user `⟦` / `⟧` brackets.
     """
-    if not spans or OPEN_BRACKET not in text:
+    if not spans:
+        if _ESC_OPEN in text or _ESC_CLOSE in text:
+            return text.replace(_ESC_OPEN, OPEN_BRACKET).replace(_ESC_CLOSE, CLOSE_BRACKET)
         return text
 
     result = text
-    for _ in range(3):
-        if OPEN_BRACKET not in result:
-            break
+    if OPEN_BRACKET in result:
+        for _ in range(3):
+            if OPEN_BRACKET not in result:
+                break
 
-        def _restore(match: re.Match[str]) -> str:
-            idx = int(match.group(1))
-            if 0 <= idx < len(spans):
-                return spans[idx]
-            return match.group(0)
+            def _restore(match: re.Match[str]) -> str:
+                idx = int(match.group(1))
+                if 0 <= idx < len(spans):
+                    return spans[idx]
+                return match.group(0)
 
-        new_result = PLACEHOLDER_RE.sub(_restore, result)
-        if new_result == result:
-            break
-        result = new_result
+            new_result = PLACEHOLDER_RE.sub(_restore, result)
+            if new_result == result:
+                break
+            result = new_result
+
+    if _ESC_OPEN in result or _ESC_CLOSE in result:
+        result = result.replace(_ESC_OPEN, OPEN_BRACKET).replace(_ESC_CLOSE, CLOSE_BRACKET)
 
     return result
 

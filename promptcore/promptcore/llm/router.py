@@ -82,7 +82,7 @@ class LLMRouter:
         self._unavailable_models: set[tuple[str, str]] = set()
         # Latency EMA tracking: (provider, streamed_bool) -> (ema_ms, sample_count)
         self._latency_ema: dict[tuple[str, bool], tuple[float, int]] = {}
-        self._hedge_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm-hedge")
+        self._hedge_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="llm-hedge")
 
     def close(self) -> None:
         """Shut down the shared hedge executor and underlying backend cleanly."""

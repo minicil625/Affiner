@@ -44,9 +44,7 @@ def _strip_output_tags(text: str) -> str:
     cleaned = text.strip()
     if _OPEN_OUTPUT_RE.search(cleaned):
         cleaned = _OPEN_OUTPUT_RE.sub("", cleaned, count=1)
-        if "</output>" in cleaned.lower():
-            idx = cleaned.lower().rfind("</output>")
-            cleaned = cleaned[:idx]
+        cleaned = _CLOSE_OUTPUT_RE.sub("", cleaned, count=1)
         return cleaned.strip()
     if _CLOSE_OUTPUT_RE.search(cleaned):
         cleaned = _CLOSE_OUTPUT_RE.sub("", cleaned, count=1)

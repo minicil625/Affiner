@@ -1,19 +1,24 @@
 """
 SymSpell typo correction wrapper + non-English language guard (Task 2.3).
 - Loads SymSpell(max_dictionary_edit_distance=2, prefix_length=7) lazily in a background thread
-  and caches the built index as a pickle.
-- Boosts vocabulary terms and shorthand keys with very high frequency so they are never "corrected".
+  and caches the built index as safe JSON (`symspell.json`).
+- Exempts vocabulary terms and shorthand keys in `_is_known_word()` without polluting rankings.
 - Skips tokens that are known, have digits or inner capitals, are <= 2 chars, or are `⟦n⟧` placeholders.
-- Language guard: if `unknown_ratio > 0.4`, skips SymSpell and sets `FastPathSignals.non_english = True`.
+- Language guard: skips SymSpell and sets `FastPathSignals.non_english = True` when >40% of
+  candidate words have no confident English fix, or when >=4 words have >=70% weak-English ratio
+  (with >=2 unknown words).
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.resources
 import json
 import logging
+import os
 import re
+import tempfile
 import threading
 from collections import defaultdict
 from contextlib import ExitStack
@@ -380,6 +385,7 @@ class TypoEngine:
         self._ready = threading.Event()
         self._lock = threading.Lock()
         self._loading = False
+        self._load_generation: int = 0
 
         if self.enabled:
             self._start_loader(lazy=self.lazy_load)
@@ -392,24 +398,34 @@ class TypoEngine:
                 return
             self._loading = True
             self._ready.clear()
+            gen = self._load_generation
         if lazy:
-            t = threading.Thread(target=self._initialize_symspell, daemon=True, name="symspell-loader")
+            t = threading.Thread(
+                target=self._initialize_symspell,
+                args=(gen,),
+                daemon=True,
+                name="symspell-loader",
+            )
             t.start()
         else:
-            self._initialize_symspell()
+            self._initialize_symspell(gen)
 
     def set_enabled(self, enabled: bool, extra_dictionaries: list[str] | None = None) -> None:
         """Enable or disable the typo engine dynamically (e.g. on config.yaml hot-reload)."""
-        if extra_dictionaries is not None and extra_dictionaries != self.extra_dictionaries:
-            self.extra_dictionaries = list(extra_dictionaries)
-            with self._lock:
+        need_start = False
+        with self._lock:
+            if extra_dictionaries is not None and extra_dictionaries != self.extra_dictionaries:
+                self.extra_dictionaries = list(extra_dictionaries)
+                self._load_generation += 1
                 self._symspell = None
                 self._loading = False
-        self.enabled = enabled
-        if self.enabled and self._symspell is None:
+            self.enabled = enabled
+            if self.enabled and self._symspell is None and not self._loading:
+                need_start = True
+            elif not self.enabled:
+                self._ready.set()
+        if need_start:
             self._start_loader(lazy=True)
-        elif not self.enabled:
-            self._ready.set()
 
     def wait_until_ready(self, timeout: float = 5.0) -> bool:
         return self._ready.wait(timeout=timeout)
@@ -443,10 +459,15 @@ class TypoEngine:
             return self.pickle_cache_path.with_suffix(".json")
         return self.pickle_cache_path
 
-    def _cache_signature(self, dict_file: Path | None) -> list[Any]:
+    def _cache_signature(
+        self,
+        dict_file: Path | None,
+        extra_dicts: list[str] | None = None,
+    ) -> list[Any]:
         main_mtime = dict_file.stat().st_mtime_ns if (dict_file and dict_file.exists()) else 0
+        extra_list = extra_dicts if extra_dicts is not None else self.extra_dictionaries
         extra_sig: list[list[Any]] = []
-        for ep in self.extra_dictionaries:
+        for ep in extra_list:
             p = Path(ep)
             extra_sig.append([str(p), p.stat().st_mtime_ns if p.exists() else 0])
         seed_digest = hashlib.sha256(
@@ -478,7 +499,7 @@ class TypoEngine:
 
     @staticmethod
     def _save_symspell_to_json(cache_path: Path, expected_sig: list[Any], sym: SymSpell) -> None:
-        """Atomically persist pure SymSpell dictionary data to JSON."""
+        """Atomically persist pure SymSpell dictionary data to JSON via a unique temp file."""
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "sig": expected_sig,
@@ -486,14 +507,32 @@ class TypoEngine:
             "words": dict(sym._words),
             "deletes": {k: list(v) for k, v in sym._deletes.items()},
         }
-        tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
-        tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-        tmp_path.replace(cache_path)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(cache_path.parent),
+                prefix=f".{cache_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                json.dump(payload, tmp, separators=(",", ":"))
+                tmp.flush()
+                tmp_path = Path(tmp.name)
+            os.replace(tmp_path, cache_path)
+        except Exception:
+            if tmp_path is not None:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+            raise
 
-    def _initialize_symspell(self) -> None:
+    def _initialize_symspell(self, expected_gen: int | None = None) -> None:
+        gen = 0
         try:
             with self._lock:
-                if self._symspell is not None:
+                gen = self._load_generation if expected_gen is None else expected_gen
+                if gen != self._load_generation or self._symspell is not None:
                     return
                 extra_dicts = list(self.extra_dictionaries)
 
@@ -503,7 +542,7 @@ class TypoEngine:
                 sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
                 loaded_from_cache = False
                 dict_file = self._resolve_dictionary_path(stack)
-                expected_sig = self._cache_signature(dict_file)
+                expected_sig = self._cache_signature(dict_file, extra_dicts=extra_dicts)
                 json_cache_path = self._resolved_json_cache_path()
 
                 if json_cache_path and json_cache_path.exists():
@@ -540,12 +579,13 @@ class TypoEngine:
             # Protected vocabulary & shorthand words are exempted in `_is_known_word()` rather
             # than inserted at 10B frequency, so they never poison normal English typo rankings.
             with self._lock:
-                if self._symspell is None:
+                if gen == self._load_generation:
                     self._symspell = sym
         finally:
             with self._lock:
-                self._loading = False
-            self._ready.set()
+                if gen == self._load_generation:
+                    self._loading = False
+                    self._ready.set()
 
     def refresh_vocabulary(self, vocab: Vocabulary, shorthand_keys: set[str] | None = None) -> None:
         """Called on hot-reload of `vocabulary.txt` or `shorthand.txt` (Task 4.5)."""
@@ -633,11 +673,18 @@ class TypoEngine:
 
         # Single-pass SymSpell lookup + language guard:
         # - Uses consistent `max_dist = 1 if len <= 5 else 2` (never dist=2 on short foreign words).
-        # - Detects non-English if >40% of candidate words have no confident English fix, OR if >=75%
-        #   of candidate words (>=4 words) are unknown in English (catches short-word Spanish/etc.).
+        # - Detects non-English if >40% of candidate words have no confident English fix, OR if >=4
+        #   candidate words have >=70% weak-English ratio (neither common English >=25M nor a dist-1
+        #   fix to a >=200M English word) with >=2 unknown words. This catches short-word Spanish/French
+        #   (even when loanwords like "como"/"para" exist at low freq in the 82k corpus) while never
+        #   tripping on typo-dense English like "wnt to chek teh servr".
+        COMMON_ENGLISH_FREQ = 25_000_000
+        STRONG_TYPO_TARGET_FREQ = 200_000_000
+
         candidate_count = 0
         truly_foreign_count = 0
         raw_unknown_count = 0
+        weak_english_count = 0
         # Map match index -> (replacement_or_None, is_unresolved)
         decisions: dict[int, tuple[str | None, bool]] = {}
 
@@ -649,6 +696,16 @@ class TypoEngine:
             candidate_count += 1
             low = tok.lower()
             if self._is_known_word(low, sym=sym):
+                # Rare loanwords in the 82k corpus (e.g. "como", "para", "este") have low freq < 25M
+                if (
+                    low not in self.vocab.known_words
+                    and low not in self.shorthand_keys
+                    and low not in _SEED_ENGLISH_FREQUENCIES
+                    and low not in _COMMON_CONTRACTIONS
+                    and not low.endswith("'s")
+                    and sym.words.get(low, 0) < COMMON_ENGLISH_FREQ
+                ):
+                    weak_english_count += 1
                 continue
             if low in _EXACT_COMMON_TYPOS:
                 decisions[idx] = (_match_case(tok, _EXACT_COMMON_TYPOS[low]), False)
@@ -660,6 +717,10 @@ class TypoEngine:
             if "'" in low:
                 if low.endswith("'s") and len(low) >= 4:
                     stem = low[:-2]
+                    if stem in _EXACT_COMMON_TYPOS:
+                        fixed_stem = _match_case(tok[:-2], _EXACT_COMMON_TYPOS[stem])
+                        decisions[idx] = (fixed_stem + tok[-2:], False)
+                        continue
                     stem_max = 1 if len(stem) <= 5 else 2
                     stem_sugg = sym.lookup(stem, Verbosity.TOP, max_edit_distance=stem_max)
                     if (
@@ -669,12 +730,16 @@ class TypoEngine:
                     ):
                         fixed_stem = _match_case(tok[:-2], stem_sugg[0].term)
                         decisions[idx] = (fixed_stem + tok[-2:], False)
+                        if not (stem_sugg[0].distance == 1 and stem_sugg[0].count >= STRONG_TYPO_TARGET_FREQ):
+                            weak_english_count += 1
                     else:
                         truly_foreign_count += 1
+                        weak_english_count += 1
                         decisions[idx] = (None, True)
                 else:
                     # Unknown contraction/apostrophe word: leave intact & flag unresolved
                     truly_foreign_count += 1
+                    weak_english_count += 1
                     decisions[idx] = (None, True)
                 continue
 
@@ -686,17 +751,18 @@ class TypoEngine:
                 and suggestions[0].count >= HIGH_FREQ_THRESHOLD
             ):
                 decisions[idx] = (_match_case(tok, suggestions[0].term), False)
+                if not (suggestions[0].distance == 1 and suggestions[0].count >= STRONG_TYPO_TARGET_FREQ):
+                    weak_english_count += 1
             else:
                 truly_foreign_count += 1
+                weak_english_count += 1
                 decisions[idx] = (None, True)
 
         if candidate_count >= 3:
             foreign_ratio = truly_foreign_count / candidate_count
-            raw_unknown_ratio = raw_unknown_count / candidate_count
-            if (
-                foreign_ratio > 0.40
-                or (candidate_count >= 4 and raw_unknown_ratio >= 0.60)
-                or (candidate_count >= 4 and raw_unknown_ratio >= 0.50 and truly_foreign_count >= 1)
+            weak_english_ratio = weak_english_count / candidate_count
+            if foreign_ratio > 0.40 or (
+                candidate_count >= 4 and raw_unknown_count >= 2 and weak_english_ratio >= 0.70
             ):
                 return masked_text, FastPathSignals(
                     word_count=len(matches),

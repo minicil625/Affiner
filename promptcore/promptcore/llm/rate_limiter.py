@@ -21,6 +21,7 @@ from promptcore.config import ProviderLimits, get_appdata_dir
 
 logger = logging.getLogger(__name__)
 
+_DURATION_FULL_RE = re.compile(r"^(?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+$", re.IGNORECASE)
 _DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.IGNORECASE)
 
 
@@ -40,15 +41,22 @@ def _parse_int_header(headers: dict[str, str], *keys: str) -> int | None:
     return None
 
 
-def _parse_duration_seconds(raw: str | None) -> float | None:
-    """Parse numeric seconds or Go-style durations (`'14.2s'`, `'2m30s'`, `'23h59m'`)."""
+def _parse_duration_seconds(raw: str | None, *, now_ts: float | None = None) -> float | None:
+    """Parse numeric seconds, Unix-epoch timestamps, or Go-style durations (`'14.2s'`, `'2m30s'`, `'23h59m'`)."""
     if not raw:
         return None
     s = raw.strip()
     try:
-        return float(s)
+        val = float(s)
+        # Numeric values > 1e9 are Unix epoch seconds (e.g. 1735260000); convert to delta from now
+        if val > 1_000_000_000.0:
+            ref = now_ts if now_ts is not None else time.time()
+            return max(0.0, val - ref)
+        return val
     except ValueError:
         pass
+    if not _DURATION_FULL_RE.match(s):
+        return None
     parts = _DURATION_PART_RE.findall(s)
     if not parts:
         return None
@@ -78,7 +86,9 @@ class RateLimiter:
         usage_file: Path | str | None = None,
         safety_margin: float = 0.10,
     ) -> None:
-        self.limits: dict[str, ProviderLimits] = limits_by_provider or {}
+        self.limits: dict[str, ProviderLimits] = {
+            k.strip().lower(): v for k, v in (limits_by_provider or {}).items()
+        }
         self.safety_margin = max(0.0, min(0.50, safety_margin))
         self.usage_path = Path(usage_file) if usage_file else (get_appdata_dir() / "usage.json")
         self.usage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +105,7 @@ class RateLimiter:
         ] = {}
         # Cached daily usage snapshot from usage.json to avoid FileLock + JSON parse on every candidate check
         self._daily_cache_day: str | None = None
-        self._daily_cache_mtime_ns: int | None = None
+        self._daily_cache_sig: tuple[int, int] | None = None
         self._daily_cache_providers: dict[str, dict[str, Any]] = {}
 
     def update_limits(
@@ -117,36 +127,37 @@ class RateLimiter:
         self._minute_events[provider] = kept
         return kept
 
-    def _stat_mtime_ns(self) -> int | None:
+    def _stat_sig(self) -> tuple[int, int] | None:
         try:
-            return self.usage_path.stat().st_mtime_ns
+            st = self.usage_path.stat()
+            return (st.st_mtime_ns, st.st_size)
         except OSError:
             return None
 
     def _get_daily_providers_cached(self, today: str) -> dict[str, dict[str, Any]]:
         """
-        Return cached daily usage map if `usage.json` mtime_ns and UTC day match,
+        Return cached daily usage map if `usage.json` `(mtime_ns, size)` and UTC day match,
         otherwise refresh under `FileLock`. Eliminates repeated disk/lock overhead in `has_capacity()`.
         """
-        cur_mtime = self._stat_mtime_ns()
+        cur_sig = self._stat_sig()
         with self._mem_lock:
-            if self._daily_cache_day == today and self._daily_cache_mtime_ns == cur_mtime:
+            if self._daily_cache_day == today and self._daily_cache_sig == cur_sig:
                 return self._daily_cache_providers
 
-        if cur_mtime is None:
+        if cur_sig is None:
             with self._mem_lock:
                 self._daily_cache_day = today
-                self._daily_cache_mtime_ns = None
+                self._daily_cache_sig = None
                 self._daily_cache_providers = {}
                 return self._daily_cache_providers
 
         with self._file_lock:
             data = self._read_usage_disk(today)
             providers = dict(data.get("providers", {}))
-            fresh_mtime = self._stat_mtime_ns()
+            fresh_sig = self._stat_sig()
         with self._mem_lock:
             self._daily_cache_day = today
-            self._daily_cache_mtime_ns = fresh_mtime
+            self._daily_cache_sig = fresh_sig
             self._daily_cache_providers = providers
             return providers
 
@@ -254,7 +265,10 @@ class RateLimiter:
                 generic_req = _parse_int_header(headers, "x-ratelimit-remaining-requests")
                 if generic_req is not None and rem_rpm is None and rem_rpd is None:
                     limit_req = _parse_int_header(headers, "x-ratelimit-limit-requests")
-                    reset_req_s = _parse_duration_seconds(headers.get("x-ratelimit-reset-requests"))
+                    reset_req_s = _parse_duration_seconds(
+                        headers.get("x-ratelimit-reset-requests"),
+                        now_ts=now,
+                    )
                     is_daily_header = (
                         norm == "groq"
                         or (reset_req_s is not None and reset_req_s > 120.0)
@@ -290,11 +304,11 @@ class RateLimiter:
                 m_entry["requests"] = int(m_entry.get("requests", 0)) + 1
                 m_entry["tokens"] = int(m_entry.get("tokens", 0)) + total_tokens
                 self._write_usage_disk(data)
-                fresh_mtime = self._stat_mtime_ns()
+                fresh_sig = self._stat_sig()
                 providers_copy = dict(data.get("providers", {}))
             with self._mem_lock:
                 self._daily_cache_day = today
-                self._daily_cache_mtime_ns = fresh_mtime
+                self._daily_cache_sig = fresh_sig
                 self._daily_cache_providers = providers_copy
         except Exception as exc:
             logger.warning("Failed to update shared usage.json: %s", exc)

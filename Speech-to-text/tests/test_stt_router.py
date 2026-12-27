@@ -688,6 +688,7 @@ def test_orchestrator_utterance_job_isolation_across_back_to_back_sessions(
     orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
     orch.settings.stt.incremental = False
     orch.settings.privacy.allow_cloud_text = False
+    orch.settings.ui.busy_behavior = "queue"
     orch.engine.settings = orch.settings
 
     monkeypatch.setattr(orch.recorder, "start", lambda require_stream=True: setattr(orch.recorder, "_recording", True) or True)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-from voiceprompt.stt.base import SegmentInfo, TranscriptResult
+from voiceprompt.stt.base import SegmentInfo, TranscriptResult, WordConfidence
 
 MAX_NO_SPEECH_PROB: Final[float] = 0.60
 MIN_AVG_LOGPROB: Final[float] = -1.00
@@ -138,17 +138,34 @@ def apply_stt_guards(
     if is_hallucinated_phrase(cleaned_text, audio_seconds=result.audio_seconds):
         cleaned_text = ""
 
-    kept_words = []
+    kept_words: list[WordConfidence] = []
     if cleaned_text and result.word_confidences:
         if result.segments and len(kept_segments) < len(result.segments):
-            from collections import Counter
+            kept_set = {id(s) for s in kept_segments}
+            seg_word_counts = [len(s.text.split()) for s in result.segments]
+            if sum(seg_word_counts) == len(result.word_confidences):
+                # Exact segment-aligned slicing preserves both order and technical tokens (e.g. main.py)
+                cursor = 0
+                for seg, count in zip(result.segments, seg_word_counts, strict=True):
+                    seg_words = result.word_confidences[cursor : cursor + count]
+                    cursor += count
+                    if id(seg) in kept_set:
+                        kept_words.extend(seg_words)
+            else:
+                from collections import Counter
 
-            allowed_tokens = Counter(re.findall(r"[a-z0-9']+", cleaned_text.lower()))
-            for wc in result.word_confidences:
-                norm_w = re.sub(r"[^a-z0-9']+", "", wc.word.lower())
-                if norm_w and allowed_tokens[norm_w] > 0:
-                    allowed_tokens[norm_w] -= 1
-                    kept_words.append(wc)
+                def _norm_tok(raw_tok: str) -> str:
+                    return re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", raw_tok.lower())
+
+                allowed_tokens = Counter(
+                    t for t in (_norm_tok(w) for w in cleaned_text.split()) if t
+                )
+                # Walk kept segments' text in order, skipping dropped leading words cleanly
+                for wc in result.word_confidences:
+                    norm_w = _norm_tok(wc.word)
+                    if norm_w and allowed_tokens[norm_w] > 0:
+                        allowed_tokens[norm_w] -= 1
+                        kept_words.append(wc)
         else:
             kept_words = list(result.word_confidences)
 

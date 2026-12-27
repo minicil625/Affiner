@@ -36,7 +36,7 @@ from promptcore.prompts.schemas import (
     CleanImproved,
     StructuredPrompt,
     extract_json_object,
-    load_custom_schema,
+    load_custom_schema_with_flag,
     render_mode2_output,
     render_mode3_output,
 )
@@ -610,12 +610,7 @@ class PromptEngine:
         t_llm0 = time.perf_counter()
         system_prompt = build_system_prompt("structured_json", self.input_type)
         schema_setting = self.settings.schemas.structured_json
-        schema = load_custom_schema(schema_setting)
-        is_custom_schema = (
-            bool(schema_setting)
-            and schema_setting != "default"
-            and Path(schema_setting).exists()
-        )
+        schema, is_custom_schema = load_custom_schema_with_flag(schema_setting)
         if is_custom_schema:
             system_prompt = (
                 f"{system_prompt}\n"

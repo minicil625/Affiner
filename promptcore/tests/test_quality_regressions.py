@@ -351,3 +351,101 @@ def test_unpunctuated_long_chunking_and_shorthand_newline() -> None:
     expanded = expand_shorthand("Fix the bug\nthx")
     assert "\n" in expanded
     assert expanded.endswith("thanks")
+
+
+def test_masking_literal_placeholders_code_fence_and_cli_flag_period() -> None:
+    from promptcore.masking import verify
+
+    s1 = "keep literal ⟦1⟧ and foo.py"
+    m1 = mask(s1)
+    assert verify(m1.text, m1.spans) is True
+    assert unmask(m1.text, m1.spans) == s1
+
+    fence_with_lit = 'Check this:\n```python\nx = "⟦0⟧"\n```'
+    m2 = mask(fence_with_lit)
+    assert verify(m2.text, m2.spans) is True
+    assert len(m2.spans) == 1
+    assert unmask(m2.text, m2.spans) == fence_with_lit
+
+    pipe = RulePipeline(vocab=Vocabulary.from_file(None))
+    res = pipe.run("run with --max-tokens=100.", input_type="typed")
+    assert res.text == "Run with --max-tokens=100."
+
+
+def test_fillers_indentation_spoken_syntax_prose_and_react_vocab() -> None:
+    indented = "- Parent\n  - Child\n    - Grandchild"
+    assert strip_fillers(indented) == indented
+    assert strip_fillers("you know why this fails?") == "you know why this fails?"
+
+    pipe = RulePipeline(vocab=Vocabulary.from_file(None))
+    assert pipe.run("how will users react to this", input_type="typed").text == "How will users react to this?"
+    assert (
+        pipe.run("trailing slash breaks routing and leading underscore means private", input_type="typed").text
+        == "Trailing slash breaks routing and leading underscore means private."
+    )
+    assert (
+        pipe.run("double dash creates a flag and use hyphen key", input_type="typed").text
+        == "Double dash creates a flag and use hyphen key."
+    )
+
+
+def test_config_io_empty_value_comment_and_commented_block_list(tmp_path: Path) -> None:
+    import yaml
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        "recording:\n"
+        "  device:  # auto-detect\n"
+        "  note: don't # keep comment\n"
+        "privacy:\n"
+        "  excluded_apps:\n"
+        "    # password managers\n"
+        '    - "KeePassXC.exe"\n'
+        '    - "Bitwarden.exe"\n'
+        "  allow_cloud_text: true\n",
+        encoding="utf-8",
+    )
+    assert save_config_field(cfg, "recording", "device", 1)
+    assert save_config_field(cfg, "recording", "note", "updated")
+    assert save_config_field(cfg, "privacy", "excluded_apps", ["1Password.exe"])
+
+    raw = cfg.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw)
+    assert parsed["recording"]["device"] == 1
+    assert "# auto-detect" in raw
+    assert parsed["recording"]["note"] == "updated"
+    assert "# keep comment" in raw
+    assert parsed["privacy"]["excluded_apps"] == ["1Password.exe"]
+    assert parsed["privacy"]["allow_cloud_text"] is True
+
+
+def test_corrupt_existing_schema_openai_strip_tags_and_multiline_chunking(tmp_path: Path) -> None:
+    from promptcore.llm.openai_compat import _strip_output_tags as compat_strip
+    from promptcore.llm.rate_limiter import _parse_duration_seconds
+    from promptcore.prompts.schemas import load_custom_schema_with_flag
+
+    corrupt = tmp_path / "bad_schema.json"
+    corrupt.write_text("{invalid json", encoding="utf-8")
+    schema, is_custom = load_custom_schema_with_flag(str(corrupt))
+    assert is_custom is False
+    assert "goal" in schema.get("properties", {})
+
+    # Literal inner </output> must not truncate output when outer close tag was consumed by stop sequence
+    assert (
+        compat_strip("<output>In HTML, close with </output> at the end.")
+        == "In HTML, close with </output> at the end."
+    )
+
+    # Numeric Unix-epoch reset header 45s in the future must parse as ~45s (RPM), not 1.7e9s (RPD)
+    now_ts = 1_750_000_000.0
+    assert _parse_duration_seconds(str(int(now_ts + 45)), now_ts=now_ts) == pytest.approx(45.0)
+    assert _parse_duration_seconds("Thu, 21 Mar 2026 07:28:00 GMT") is None
+
+    # Multi-line >150-word bullet list preserves single newline breaks during chunking
+    lines = [f"- Check item {i} and verify config value" for i in range(30)]
+    multiline = "\n".join(lines)
+    chunks = split_into_chunks(multiline, trigger_words=150, max_chunk_words=130)
+    rejoined = "".join(f"{c}{sep}" for c, sep in chunks)
+    assert rejoined == multiline
+    assert rejoined.count("\n") == 29
+

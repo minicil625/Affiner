@@ -30,6 +30,10 @@ from voiceprompt.vad import SAMPLE_RATE, detect_audio_format, encode_flac
 logger = logging.getLogger(__name__)
 
 GROQ_STT_TIMEOUT_S: Final[float] = 4.0
+_DURATION_FULL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+$",
+    re.IGNORECASE,
+)
 _DURATION_PART_RE: Final[re.Pattern[str]] = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.IGNORECASE)
 
 
@@ -42,6 +46,8 @@ def _parse_retry_after(headers: httpx.Headers | dict[str, str]) -> float:
         return max(1.0, float(s))
     except ValueError:
         pass
+    if not _DURATION_FULL_RE.match(s):
+        return 60.0
     parts = _DURATION_PART_RE.findall(s)
     if not parts:
         return 60.0

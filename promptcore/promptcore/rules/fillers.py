@@ -17,9 +17,10 @@ _HESITATION_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
-# Discourse fillers at sentence/clause start or delimited by commas
+# Discourse fillers at sentence/clause start or delimited by commas.
+# Require a comma after clause-start "you know," so questions like "you know why this fails?" stay intact.
 _CLAUSE_START_FILLER_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|(?<=[.!?][ \t]))[ \t]*(?:basically|you know|like|literally)[ \t]*,?[ \t]+",
+    r"(?:^|(?<=[.!?][ \t]))[ \t]*(?:(?:basically|like|literally)[ \t]*,?|you know[ \t]*,)[ \t]+",
     re.IGNORECASE,
 )
 
@@ -29,8 +30,8 @@ _COMMA_FILLER_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
-# Mid-sentence "basically" (note: "you know" is ONLY stripped at clause-start or comma-bracketed,
-# never in valid clauses like "do you know why this fails")
+# Mid-sentence "basically" (note: "you know" is ONLY stripped at clause-start with comma or comma-bracketed,
+# never in valid clauses like "do you know why this fails" or "you know why this fails?")
 _SAFE_MID_FILLERS_RE: Final[re.Pattern[str]] = re.compile(
     r"\bbasically\b[ \t]*,?[ \t]*",
     re.IGNORECASE,
@@ -47,6 +48,10 @@ def _replace_hesitation(match: re.Match[str]) -> str:
     # Preserve uppercase acronym "ER" (e.g. "create an ER diagram")
     if match.group(1) == "ER":
         return match.group(0)
+    # If the hesitation is at start-of-string or immediately after a newline/indent, strip cleanly
+    start = match.start()
+    if start == 0 or match.string[start - 1] in ("\n", "\r", " ", "\t"):
+        return ""
     return " "
 
 
@@ -73,8 +78,9 @@ def strip_fillers(text: str) -> str:
     out = _STUTTER_WORDS_RE.sub(r"\1", out)
 
     # 6. Clean up stray horizontal spaces and orphaned leading commas without collapsing newlines
+    # or stripping leading indentation on subsequent lines (e.g. nested bullet lists).
     out = re.sub(r"[ \t]+,", ",", out)
     out = re.sub(r"^,[ \t]*", "", out)
-    out = re.sub(r"[ \t]{2,}", " ", out)
-    out = re.sub(r"[ \t]*\n[ \t]*", "\n", out)
-    return out.strip()
+    out = re.sub(r"(?m)(?<=[^\n \t])[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    return out.strip(" \t\r\n")
