@@ -61,18 +61,20 @@ EXTENDED_VKS: Final[frozenset[int]] = frozenset(
     }
 )
 
+# Release Alt and Win BEFORE Ctrl so releasing Ctrl+Alt never leaves a lone Alt key-up
+# that activates the target window's menu bar.
 MODIFIER_VKS: Final[tuple[int, ...]] = (
-    VK_CONTROL,
-    VK_LCONTROL,
-    VK_RCONTROL,
     VK_MENU,
     VK_LMENU,
     VK_RMENU,
+    VK_LWIN,
+    VK_RWIN,
+    VK_CONTROL,
+    VK_LCONTROL,
+    VK_RCONTROL,
     VK_SHIFT,
     VK_LSHIFT,
     VK_RSHIFT,
-    VK_LWIN,
-    VK_RWIN,
 )
 
 NAMED_VK_MAP: Final[dict[str, int]] = {
@@ -157,7 +159,7 @@ def parse_shortcut_vks(shortcut: str) -> tuple[list[int], int]:
     primary_vk: int | None = None
 
     for part in parts:
-        if part in ("ctrl", "control", "alt", "shift", "win", "super"):
+        if part in ("ctrl", "control", "right_ctrl", "rctrl", "alt", "shift", "win", "super"):
             vk = NAMED_VK_MAP[part]
             if vk not in mod_vks:
                 mod_vks.append(vk)
@@ -179,7 +181,7 @@ def shortcut_to_win32_modifiers_and_vk(shortcut: str) -> tuple[int, int]:
     mod_vks, primary_vk = parse_shortcut_vks(shortcut)
     win_mods = MOD_NOREPEAT
     for m_vk in mod_vks:
-        if m_vk == VK_CONTROL:
+        if m_vk in (VK_CONTROL, VK_RCONTROL):
             win_mods |= MOD_CONTROL
         elif m_vk == VK_MENU:
             win_mods |= MOD_ALT
@@ -198,7 +200,14 @@ def shortcut_to_pynput_format(shortcut: str) -> str:
         if len(p) == 1 and ("a" <= p <= "z" or "0" <= p <= "9"):
             formatted.append(p)
         elif p in NAMED_VK_MAP:
-            canon = "ctrl" if p == "control" else ("cmd" if p in ("win", "super") else p)
+            if p == "control":
+                canon = "ctrl"
+            elif p in ("right_ctrl", "rctrl"):
+                canon = "ctrl_r"
+            elif p in ("win", "super"):
+                canon = "cmd"
+            else:
+                canon = p
             formatted.append(f"<{canon}>")
         else:
             formatted.append(p)
@@ -253,6 +262,8 @@ def release_modifiers(wait_for_release: bool = False, timeout_ms: int = 300) -> 
     """
     Inspect `GetAsyncKeyState` for Ctrl/Alt/Shift/Win and inject key-up events via `SendInput`
     so held physical modifiers do not interfere with simulated shortcuts.
+    Releases Alt/Win before Ctrl with a neutral `VK_UNASSIGNED_MASK` tap so releasing
+    `Ctrl+Alt` or `Ctrl+Win` never activates the foreground menu bar or Start menu.
     """
     if not IS_WINDOWS:
         return
@@ -265,7 +276,7 @@ def release_modifiers(wait_for_release: bool = False, timeout_ms: int = 300) -> 
             time.sleep(0.005)
 
     up_events: list[INPUT] = []
-    if is_key_pressed(VK_LWIN) or is_key_pressed(VK_RWIN):
+    if any(is_key_pressed(vk) for vk in (VK_LWIN, VK_RWIN, VK_MENU, VK_LMENU, VK_RMENU)):
         up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=False))
         up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=True))
 
@@ -278,8 +289,8 @@ def release_modifiers(wait_for_release: bool = False, timeout_ms: int = 300) -> 
     # Only emit generic base modifier key-up when that modifier family was actually pressed
     # (prevents an unsolicited VK_MENU key-up from activating the target window's menu bar).
     for base_vk, family in (
-        (VK_CONTROL, (VK_CONTROL, VK_LCONTROL, VK_RCONTROL)),
         (VK_MENU, (VK_MENU, VK_LMENU, VK_RMENU)),
+        (VK_CONTROL, (VK_CONTROL, VK_LCONTROL, VK_RCONTROL)),
         (VK_SHIFT, (VK_SHIFT, VK_LSHIFT, VK_RSHIFT)),
     ):
         if base_vk not in pressed_mods and any(k in pressed_mods for k in family):

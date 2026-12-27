@@ -91,6 +91,23 @@ _DOUBLE_DASH_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
+# English stopwords that indicate prose (e.g. "add a hyphen in", "replace the underscore with",
+# "remove the slash from") rather than spoken CLI flags or path/identifier tokens.
+_PROSE_STOPWORDS: Final[frozenset[str]] = frozenset(
+    {
+        "a", "an", "the", "in", "on", "at", "to", "for", "with", "from", "by", "of",
+        "and", "or", "but", "is", "are", "was", "were", "be", "as", "it", "if", "so",
+        "no", "not", "do", "go", "up", "my", "we", "he", "me", "us", "you", "all",
+        "can", "had", "has", "her", "his", "how", "its", "let", "may", "new", "now",
+        "old", "one", "our", "out", "put", "say", "see", "she", "too", "two", "use",
+        "way", "who", "did", "get", "that", "this", "your", "their", "any", "each",
+        "every", "into", "onto", "over", "under", "after", "before", "between", "without",
+    }
+)
+
+# Articles preceding "dash"/"hyphen" in prose ("a hyphen in", "the dash from")
+_PROSE_ARTICLES: Final[frozenset[str]] = frozenset({"a", "an", "the"})
+
 # Single-letter or short CLI flag: "dash b" -> "-b", "dash rf" -> "-rf"
 _SINGLE_DASH_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(?:dash|hyphen)\s+([A-Za-z0-9]{1,3})\b",
@@ -191,14 +208,28 @@ def convert_spoken_syntax(text: str) -> str:
             return f"--{p1}-{p2.lower()}"
         return f"--{p1}"
 
+    def _single_dash_repl(match: re.Match[str]) -> str:
+        flag = match.group(1)
+        # Never turn prose like "a hyphen in the title" into "a -in the title"
+        if flag.lower() in _PROSE_STOPWORDS and len(flag) >= 2:
+            return match.group(0)
+        before = out[: match.start()].rstrip()
+        if before:
+            prev_word = before.rsplit(None, 1)[-1].strip(".,;:!?()[]\"'").lower()
+            if prev_word in _PROSE_ARTICLES:
+                return match.group(0)
+        return f"-{flag}"
+
     out = _DOUBLE_DASH_EQUALS_RE.sub(_double_dash_equals_repl, out)
     out = _DOUBLE_DASH_RE.sub(_double_dash_repl, out)
-    out = _SINGLE_DASH_RE.sub(lambda m: f"-{m.group(1)}", out)
+    out = _SINGLE_DASH_RE.sub(_single_dash_repl, out)
 
     # 4. Spoken slash paths ("feature slash login" -> "feature/login")
     def _slash_repl(match: re.Match[str]) -> str:
         full = match.group(0)
         parts = re.split(r"\s+slash\s+", full, flags=re.IGNORECASE)
+        if any(p.lower() in _PROSE_STOPWORDS for p in parts):
+            return full
         return "/".join(parts)
 
     out = _SPOKEN_SLASH_RE.sub(_slash_repl, out)
@@ -207,6 +238,8 @@ def convert_spoken_syntax(text: str) -> str:
     def _underscore_repl(match: re.Match[str]) -> str:
         full = match.group(0)
         parts = re.split(r"\s+underscore\s+", full, flags=re.IGNORECASE)
+        if any(p.lower() in _PROSE_STOPWORDS for p in parts):
+            return full
         return "_".join(parts)
 
     out = _SPOKEN_UNDERSCORE_RE.sub(_underscore_repl, out)

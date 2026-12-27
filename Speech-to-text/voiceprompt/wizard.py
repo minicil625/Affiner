@@ -209,7 +209,18 @@ def _show_wizard_window(
             try:
                 import sounddevice as sd
 
-                rec = sd.rec(int(0.5 * 16000), samplerate=16000, channels=1, dtype="float32")
+                dev = (
+                    None
+                    if current_settings.recording.device in ("default", "", None)
+                    else current_settings.recording.device
+                )
+                rec = sd.rec(
+                    int(0.5 * 16000),
+                    samplerate=16000,
+                    channels=1,
+                    dtype="float32",
+                    device=dev,
+                )
                 sd.wait()
                 rms = float(np.sqrt(np.mean(np.square(rec)) + 1e-12))
                 msg = f"✓ Mic OK (RMS={rms:.4f})"
@@ -250,15 +261,22 @@ def _show_wizard_window(
                 saved_any = True
         selected_profile = profile_var.get()
         save_config_field(cfg_file, "stt", "profile", selected_profile)
-        if selected_profile in ("stt_local_light", "stt_local_accurate"):
-            save_config_field(cfg_file, "stt", "allow_cloud_audio", False)
+        save_config_field(
+            cfg_file,
+            "stt",
+            "allow_cloud_audio",
+            selected_profile in ("stt_cloud", "stt_cloud_only"),
+        )
         save_config_field(cfg_file, "hotkeys", "push_to_talk", ptt_var.get())
         set_start_with_windows(startup_var.get())
         if on_saved is not None:
-            try:
-                on_saved()
-            except Exception as exc:
-                logger.warning("Post-wizard reload callback failed: %s", exc)
+            def _run_reload() -> None:
+                try:
+                    on_saved()
+                except Exception as exc:
+                    logger.warning("Post-wizard reload callback failed: %s", exc)
+
+            threading.Thread(target=_run_reload, daemon=True, name="wizard-post-reload").start()
         if saved_any:
             messagebox.showinfo(
                 "Setup Complete",

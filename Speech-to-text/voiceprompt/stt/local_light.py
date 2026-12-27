@@ -147,13 +147,21 @@ class LocalWhisperBackend:
             arr, sr = sf.read(io.BytesIO(audio), dtype="float32")
             if arr.ndim > 1:
                 arr = arr[:, 0]
-            audio_seconds = float(arr.size / max(1, sr))
+            in_sr = int(sr)
+            audio_seconds = float(arr.size / max(1, in_sr))
         else:
             arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-            audio_seconds = float(arr.size / max(1, sample_rate))
+            in_sr = int(sample_rate)
+            audio_seconds = float(arr.size / max(1, in_sr))
+
+        if in_sr > 0 and in_sr != SAMPLE_RATE and arr.size > 1:
+            target_len = max(1, round(arr.size * (SAMPLE_RATE / float(in_sr))))
+            old_x = np.linspace(0.0, 1.0, num=arr.size, dtype=np.float64)
+            new_x = np.linspace(0.0, 1.0, num=target_len, dtype=np.float64)
+            arr = np.interp(new_x, old_x, arr).astype(np.float32)
 
         beam_size = 5 if self.device == "cuda" else 1
-        hotwords = vocab_prompt.replace(" — ", ", ").strip()[:400] if vocab_prompt else None
+        initial_prompt = vocab_prompt.strip()[:800] if vocab_prompt and vocab_prompt.strip() else None
 
         try:
             segments_iter, _ = model.transcribe(
@@ -163,7 +171,7 @@ class LocalWhisperBackend:
                 without_timestamps=False,
                 condition_on_previous_text=False,
                 word_timestamps=True,
-                hotwords=hotwords,
+                initial_prompt=initial_prompt,
             )
             seg_list: list[SegmentInfo] = []
             word_confs: list[WordConfidence] = []

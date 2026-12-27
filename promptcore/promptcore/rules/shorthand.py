@@ -96,9 +96,9 @@ _SETUP_VERB_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
-# Trailing courtesy "thanks" or "thank you" after a clause of >= 3 words without preceding comma
+# Trailing courtesy "thanks" or "thank you" after a clause of >= 3 words on the same line
 _TRAILING_THANKS_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(\S+(?:\s+\S+){2,}?)\s+(thanks|thank you)([.!?]*)$",
+    r"^([^\n]+?[ \t]+\S+[ \t]+\S+?)[ \t]+(thanks|thank you)([.!?]*)$",
     re.IGNORECASE,
 )
 

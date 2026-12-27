@@ -8,10 +8,12 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ProjectRoot = Split-Path -Parent $ScriptDir
 Set-Location $ProjectRoot
 
-Write-Host "[1/2] Ensuring PyInstaller is installed in the uv environment..." -ForegroundColor Cyan
-uv pip install pyinstaller
+$SileroModel = Join-Path $ProjectRoot "models\silero_vad.onnx"
+if (-not (Test-Path $SileroModel)) {
+    Write-Host "[!] Warning: models\silero_vad.onnx not found. Run .\scripts\setup.ps1 first to bundle Silero VAD (otherwise the packaged app will fall back to RMS energy VAD)." -ForegroundColor Yellow
+}
 
-Write-Host "[2/2] Building one-folder package via voiceprompt.spec..." -ForegroundColor Cyan
-uv run pyinstaller voiceprompt.spec --noconfirm --clean
+Write-Host "[1/1] Building one-folder package via voiceprompt.spec..." -ForegroundColor Cyan
+uv run --with pyinstaller pyinstaller voiceprompt.spec --noconfirm --clean
 
 Write-Host "`n[✓] Build complete: $(Join-Path $ProjectRoot 'dist\VoicePromptAI\VoicePromptAI.exe')" -ForegroundColor Green

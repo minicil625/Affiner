@@ -21,6 +21,7 @@ from promptcore.llm.providers import PRESETS
 from promptcore.prompts.builder import build_system_prompt, build_user_message
 from promptcore.prompts.schemas import StructuredPrompt, extract_json_object
 from promptcore.secrets import get as get_secret
+from promptcore.secrets import redact_key
 
 # Sample prompts of ~10, ~50, and ~150 words
 BENCH_INPUTS: dict[str, str] = {
@@ -81,6 +82,14 @@ def check_and_benchmark(
             resp = client.get("/models", headers={"Authorization": f"Bearer {api_key}"}, timeout=5.0)
             if resp.status_code >= 400:
                 print(f"[!] {name:<14}: /models failed with HTTP {resp.status_code}")
+                discovered_providers[name] = {
+                    "enabled": False,
+                    "models": {
+                        "fast": prov_cfg.models.fast,
+                        "quality": prov_cfg.models.quality,
+                    },
+                    "limits": prov_cfg.limits.model_dump(),
+                }
                 continue
             models_data = resp.json().get("data", [])
             model_ids = [m.get("id", "") for m in models_data if isinstance(m, dict) and m.get("id")]
@@ -88,11 +97,12 @@ def check_and_benchmark(
                 model_ids = [m for m in model_ids if m.endswith(":free")]
             print(f"[✓] {name:<14}: Key verified ({len(model_ids)} models available)")
         except Exception as exc:
-            print(f"[!] {name:<14}: Connection error during /models check: {exc}")
+            print(f"[!] {name:<14}: Connection error during /models check: {redact_key(str(exc))}")
             continue
 
         # Benchmark fast model (Mode 1 streamed) and quality model (Mode 3 JSON)
         last_headers: dict[str, str] = {}
+        any_succeeded = False
         for role, model_name, mode, stream in [
             ("fast", prov_cfg.models.fast, "clean_only", True),
             ("quality", prov_cfg.models.quality, "structured_json", False),
@@ -119,6 +129,7 @@ def check_and_benchmark(
                         stream=stream,
                         stop=["</output>"] if mode == "clean_only" else None,
                     )
+                    any_succeeded = True
                     ttfts.append(res.ttft_ms)
                     totals.append(res.total_ms)
                     if res.total_ms > 0 and res.output_tokens > 0:
@@ -131,7 +142,7 @@ def check_and_benchmark(
                     if res.headers:
                         last_headers.update({k.lower(): v for k, v in res.headers.items()})
                 except Exception as exc:
-                    print(f"    [!] {name}.{role} ({model_name}) failed on {label}: {exc}")
+                    print(f"    [!] {name}.{role} ({model_name}) failed on {label}: {redact_key(str(exc))}")
                     if mode == "structured_json":
                         json_ok = False
 
@@ -177,7 +188,7 @@ def check_and_benchmark(
                     pass
 
         discovered_providers[name] = {
-            "enabled": True,
+            "enabled": any_succeeded,
             "models": {
                 "fast": prov_cfg.models.fast,
                 "quality": prov_cfg.models.quality,
@@ -187,10 +198,13 @@ def check_and_benchmark(
 
     appdata_providers_path = get_appdata_dir() / "providers.yaml"
     if discovered_providers:
-        appdata_providers_path.write_text(
+        appdata_providers_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = appdata_providers_path.with_suffix(".yaml.tmp")
+        tmp_path.write_text(
             yaml.safe_dump({"providers": discovered_providers}, sort_keys=False),
             encoding="utf-8",
         )
+        tmp_path.replace(appdata_providers_path)
         print(f"\n[✓] Saved verified provider configuration to: {appdata_providers_path}")
 
     # Build recommended routing order from measured latencies

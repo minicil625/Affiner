@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import threading
+import time
 from typing import Final
 
 import keyring
@@ -18,6 +19,8 @@ from keyring.errors import KeyringError
 logger = logging.getLogger(__name__)
 
 SERVICE_NAME: Final[str] = "PromptCore"
+_CACHE_TTL_S: Final[float] = 30.0
+_ERROR_CACHE_TTL_S: Final[float] = 5.0
 
 KNOWN_PROVIDERS: Final[tuple[str, ...]] = (
     "groq",
@@ -38,7 +41,8 @@ ENV_VAR_MAP: Final[dict[str, str]] = {
 }
 
 _CACHE_LOCK = threading.Lock()
-_KEYRING_CACHE: dict[str, str | None] = {}
+# provider -> (secret_or_none, expires_at_monotonic_ts)
+_KEYRING_CACHE: dict[str, tuple[str | None, float]] = {}
 _IN_REDACT = threading.local()
 
 _BEARER_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
@@ -62,11 +66,14 @@ def clear_cache() -> None:
 
 
 def _read_keyring_cached(norm_provider: str) -> str | None:
+    now = time.monotonic()
     with _CACHE_LOCK:
-        if norm_provider in _KEYRING_CACHE:
-            return _KEYRING_CACHE[norm_provider]
+        cached = _KEYRING_CACHE.get(norm_provider)
+        if cached is not None and now < cached[1]:
+            return cached[0]
 
     cached_val: str | None = None
+    ttl = _CACHE_TTL_S
     try:
         secret = keyring.get_password(SERVICE_NAME, norm_provider)
         if secret and secret.strip():
@@ -74,9 +81,11 @@ def _read_keyring_cached(norm_provider: str) -> str | None:
     except KeyringError as exc:
         if not getattr(_IN_REDACT, "active", False):
             logger.warning("Keyring read failed for provider '%s': %s", norm_provider, exc)
+        # Brief backoff avoids hammering a locked vault on every log line while recovering quickly
+        ttl = _ERROR_CACHE_TTL_S
 
     with _CACHE_LOCK:
-        _KEYRING_CACHE[norm_provider] = cached_val
+        _KEYRING_CACHE[norm_provider] = (cached_val, now + ttl)
     return cached_val
 
 
@@ -84,7 +93,8 @@ def get(provider: str) -> str | None:
     """
     Retrieve the API key for a provider from Windows Credential Manager (service 'PromptCore'),
     falling back to standard environment variables if present.
-    Keyring reads are cached in memory so log redaction does not hit the OS keyring on every line.
+    Keyring reads are cached in memory for 30s so log redaction does not hit the OS keyring on
+    every line while keys updated in a sibling app still propagate automatically.
     """
     norm_provider = provider.strip().lower()
     secret = _read_keyring_cached(norm_provider)
@@ -109,7 +119,7 @@ def set_key(provider: str, api_key: str) -> bool:
     try:
         keyring.set_password(SERVICE_NAME, norm_provider, cleaned_key)
         with _CACHE_LOCK:
-            _KEYRING_CACHE[norm_provider] = cleaned_key
+            _KEYRING_CACHE[norm_provider] = (cleaned_key, time.monotonic() + _CACHE_TTL_S)
         return True
     except KeyringError as exc:
         logger.error("Failed to store key in keyring for '%s': %s", norm_provider, exc)
@@ -122,7 +132,7 @@ def delete_key(provider: str) -> bool:
     try:
         keyring.delete_password(SERVICE_NAME, norm_provider)
         with _CACHE_LOCK:
-            _KEYRING_CACHE[norm_provider] = None
+            _KEYRING_CACHE[norm_provider] = (None, time.monotonic() + _CACHE_TTL_S)
         return True
     except KeyringError:
         return False
@@ -159,9 +169,8 @@ def redact_key(text: str) -> str:
         redacted = text
         for provider in KNOWN_PROVIDERS:
             secret = get(provider)
-            if secret and len(secret) >= 8 and secret in redacted:
-                masked = f"{secret[:4]}...{secret[-3:]}"
-                redacted = redacted.replace(secret, f"[REDACTED:{provider}:{masked}]")
+            if secret and len(secret) >= 4 and secret in redacted:
+                redacted = redacted.replace(secret, f"[REDACTED:{provider}]")
         return _redact_patterns(redacted)
     finally:
         _IN_REDACT.active = False

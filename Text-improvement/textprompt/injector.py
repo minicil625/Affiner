@@ -63,6 +63,15 @@ class UndoManager:
                 process_name=process_name,
             )
 
+    def peek_last(self) -> UndoRecord | None:
+        with self._lock:
+            return self._last
+
+    def clear_if_matches(self, record: UndoRecord) -> None:
+        with self._lock:
+            if self._last is record:
+                self._last = None
+
     def pop_last(self) -> UndoRecord | None:
         with self._lock:
             rec = self._last
@@ -151,8 +160,10 @@ def perform_undo(
       - For GUI editors (`ctrl+v`), sends native `Ctrl+Z` without touching the clipboard.
       - For terminal emulators (which lack native text undo), copies `record.original_text` to
         the clipboard and notifies the user instead of appending via `Ctrl+Shift+V`.
+      - Only clears the stored `UndoRecord` once the undo/clipboard copy succeeds so transient
+        clipboard lock failures never lose the user's original text.
     """
-    record = undo_mgr.pop_last()
+    record = undo_mgr.peek_last()
     if record is None:
         if on_notice:
             on_notice("Nothing to undo")
@@ -168,7 +179,11 @@ def perform_undo(
             logger.debug("Could not refocus undo target window %s: %s", record.hwnd, exc)
 
     if record.hwnd and cur_hwnd != record.hwnd:
-        write_clipboard_unicode_text(record.original_text)
+        if not write_clipboard_unicode_text(record.original_text):
+            if on_notice:
+                on_notice("Clipboard busy — undo preserved; try again")
+            return False
+        undo_mgr.clear_if_matches(record)
         logger.info(
             "Foreground window (%s) differs from undo target (%s); copied original text to clipboard.",
             cur_hwnd,
@@ -182,7 +197,11 @@ def perform_undo(
     paste_shortcut = settings.paste.get_paste_shortcut(target_proc)
     if paste_shortcut != "ctrl+v":
         # Terminal emulators do not support native text Ctrl+Z, and pasting would append text
-        write_clipboard_unicode_text(record.original_text)
+        if not write_clipboard_unicode_text(record.original_text):
+            if on_notice:
+                on_notice("Clipboard busy — undo preserved; try again")
+            return False
+        undo_mgr.clear_if_matches(record)
         if on_notice:
             on_notice("Terminal undo — original text copied to clipboard")
         return True
@@ -190,6 +209,7 @@ def perform_undo(
     # Native Ctrl+Z cleanly reverts the synthetic Ctrl+V replacement without touching the clipboard
     release_modifiers(wait_for_release=settings.capture.wait_for_release)
     send_shortcut("ctrl+z")
+    undo_mgr.clear_if_matches(record)
 
     if on_notice:
         on_notice("Undid last replacement")

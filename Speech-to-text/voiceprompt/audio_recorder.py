@@ -48,6 +48,7 @@ class AudioRecorder:
         self._total_recorded_samples: int = 0
         self._popped_any_prefix: bool = False
         self._recording = False
+        self._session_id: int = 0
         self._lock = threading.Lock()
         self._stream_lock = threading.Lock()
         self._stream: Any = None
@@ -57,6 +58,11 @@ class AudioRecorder:
     def is_recording(self) -> bool:
         with self._lock:
             return self._recording
+
+    @property
+    def current_session_id(self) -> int:
+        with self._lock:
+            return self._session_id
 
     def update_config(self, new_config: RecordingConfig) -> None:
         device_changed = new_config.device != self.config.device
@@ -171,6 +177,7 @@ class AudioRecorder:
         with self._lock:
             if self._recording:
                 return True
+            self._session_id += 1
             self._active_frames = list(self._ring_buffer)
             self._ring_buffer.clear()
             self._total_recorded_samples = sum(chunk.size for chunk in self._active_frames)
@@ -181,26 +188,40 @@ class AudioRecorder:
     def cancel(self) -> None:
         """Abort an in-progress recording without returning audio (e.g. Ctrl+Win+<other key>)."""
         with self._lock:
+            self._session_id += 1
             self._recording = False
             self._active_frames.clear()
             self._total_recorded_samples = 0
             self._popped_any_prefix = False
 
-    def peek_active_audio(self) -> np.ndarray:
+    def peek_active_audio(self, expected_session_id: int | None = None) -> np.ndarray:
         """Return a copy of currently accumulated active recording samples for incremental VAD."""
         with self._lock:
             if not self._recording or not self._active_frames:
                 return np.zeros(0, dtype=np.float32)
+            if expected_session_id is not None and self._session_id != expected_session_id:
+                return np.zeros(0, dtype=np.float32)
             return np.concatenate(self._active_frames).astype(np.float32, copy=False)
 
-    def pop_prefix_samples(self, num_samples: int) -> np.ndarray:
+    def pop_prefix_samples(
+        self,
+        num_samples: int,
+        *,
+        expected_session_id: int | None = None,
+    ) -> np.ndarray:
         """
         Remove and return the first `num_samples` from the active recording buffer
         for incremental STT (Task 1.4) while recording continues uninterrupted.
+        When `expected_session_id` is supplied, refuses to pop if recording has stopped
+        or moved to a newer session.
         """
         if num_samples <= 0:
             return np.zeros(0, dtype=np.float32)
         with self._lock:
+            if expected_session_id is not None and (
+                not self._recording or self._session_id != expected_session_id
+            ):
+                return np.zeros(0, dtype=np.float32)
             if not self._active_frames:
                 return np.zeros(0, dtype=np.float32)
             combined = np.concatenate(self._active_frames).astype(np.float32, copy=False)
@@ -226,6 +247,7 @@ class AudioRecorder:
             time.sleep(self.config.post_roll_ms / 1000.0)
 
         with self._lock:
+            self._session_id += 1
             self._recording = False
             frames = self._active_frames
             self._active_frames = []

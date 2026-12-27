@@ -11,6 +11,7 @@ Coordinates:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -59,21 +60,20 @@ _ANSWERING_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 _LIST_MARKER_RE: Final[re.Pattern[str]] = re.compile(r"(?m)^\s*(?:[-*+]|\d+\.)\s+")
-_OUTPUT_TAG_RE: Final[re.Pattern[str]] = re.compile(r"</?output>", re.IGNORECASE)
+_OUTER_OUTPUT_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*<output>\s*(.*?)\s*(?:</output>\s*)?$",
+    re.IGNORECASE | re.DOTALL,
+)
+_TRAILING_CLOSE_OUTPUT_RE: Final[re.Pattern[str]] = re.compile(r"</output>\s*$", re.IGNORECASE)
 
 
 def _strip_output_tags(text: str) -> str:
-    """Strip `<output>` and `</output>` wrapper tags if returned by any LLMBackend."""
+    """Strip outer `<output>` and `</output>` wrapper tags without disturbing literal inner tags."""
     cleaned = text.strip()
-    lower = cleaned.lower()
-    if "<output>" in lower:
-        idx = lower.find("<output>")
-        cleaned = cleaned[idx + len("<output>") :]
-        lower = cleaned.lower()
-    if "</output>" in lower:
-        idx = lower.rfind("</output>")
-        cleaned = cleaned[:idx]
-    return _OUTPUT_TAG_RE.sub("", cleaned).strip()
+    m = _OUTER_OUTPUT_RE.match(cleaned)
+    if m:
+        return m.group(1).strip()
+    return _TRAILING_CLOSE_OUTPUT_RE.sub("", cleaned).strip()
 
 
 @dataclass
@@ -205,6 +205,19 @@ class PromptEngine:
         )
         self.cache = PromptCache(capacity=256)
 
+    def _settings_fingerprint(self) -> str:
+        m = self.settings.modes
+        return "|".join(
+            (
+                str(m.fast_path),
+                str(m.fast_path_strictness),
+                str(m.sentence_punctuation),
+                str(m.wrap_json_fence),
+                str(self.settings.schemas.structured_json),
+                str(self.settings.privacy.exclude_training_providers),
+            )
+        )
+
     def warmup(self) -> dict[str, bool]:
         """Warm connections for all enabled providers (`GET /models`), respecting `allow_cloud_text`."""
         if not self.settings.privacy.allow_cloud_text:
@@ -255,8 +268,14 @@ class PromptEngine:
         # (e.g. STT low confidence) may alter fast-path routing.
         cloud_allowed = self.settings.privacy.allow_cloud_text and not local_only
         cache_eligible = cloud_allowed and extra_signals is None
+        settings_fp = self._settings_fingerprint() if cache_eligible else ""
         if cache_eligible:
-            cached = self.cache.get(mode=active_mode, input_type=self.input_type, text=text)
+            cached = self.cache.get(
+                mode=active_mode,
+                input_type=self.input_type,
+                text=text,
+                settings_key=settings_fp,
+            )
             if cached is not None:
                 total_s = time.perf_counter() - t_start
                 return ProcessResult(
@@ -315,6 +334,7 @@ class PromptEngine:
                 output=res.output,
                 provider=res.provider,
                 model=res.model,
+                settings_key=settings_fp,
             )
         return res
 
@@ -355,13 +375,16 @@ class PromptEngine:
             chunk_meta_lock = threading.Lock()
 
             def _check_chunk_guard(cand_masked: str, ref_chunk: str, expected_indices: list[int]) -> bool:
+                if any(old < 0 or old >= len(pipe_res.spans) for old in expected_indices):
+                    return False
                 if sorted(int(m) for m in PLACEHOLDER_RE.findall(cand_masked)) != sorted(expected_indices):
                     return False
                 # Re-map chunk placeholders to a local 0..k-1 range so full check_clean_guard runs cleanly
-                local_map = {old: idx for idx, old in enumerate(sorted(set(expected_indices)))}
+                unique_sorted = sorted(set(expected_indices))
+                local_map = {old: idx for idx, old in enumerate(unique_sorted)}
                 norm_cand = PLACEHOLDER_RE.sub(lambda m: f"⟦{local_map[int(m.group(1))]}⟧", cand_masked)
                 norm_ref = PLACEHOLDER_RE.sub(lambda m: f"⟦{local_map[int(m.group(1))]}⟧", ref_chunk)
-                local_spans = [pipe_res.spans[old] for old in sorted(set(expected_indices))]
+                local_spans = [pipe_res.spans[old] for old in unique_sorted]
                 return check_clean_guard(
                     norm_cand,
                     norm_ref,
@@ -371,7 +394,9 @@ class PromptEngine:
 
             def _run_chunk(chunk_masked: str) -> str:
                 nonlocal last_provider, last_model, succeeded_chunks, failed_chunks
-                chunk_spans_indices = [int(m) for m in PLACEHOLDER_RE.findall(chunk_masked)]
+                chunk_spans_indices = [
+                    int(m) for m in PLACEHOLDER_RE.findall(chunk_masked) if 0 <= int(m) < len(pipe_res.spans)
+                ]
                 user_msg = build_user_message(chunk_masked, self.input_type, pipe_res.vocab_hints)
                 est_in_tok = max(16, len(chunk_masked) // 4)
                 max_tok = int(1.3 * est_in_tok + 32)
@@ -505,6 +530,8 @@ class PromptEngine:
         )
         user_msg = build_user_message(pipe_res.masked_text, self.input_type, pipe_res.vocab_hints)
         schema = CleanImproved.model_json_schema()
+        est_in_tokens = max(16, len(pipe_res.masked_text) // 4)
+        max_tokens = min(1024, max(320, int(1.6 * est_in_tokens + 220)))
 
         def _validate_mode2(r: LLMResult) -> bool:
             try:
@@ -516,6 +543,9 @@ class PromptEngine:
             if enh_words == 0 or enh_words > 150:
                 return False
             if is_answering_prefix(parsed.enhanced):
+                return False
+            # Reject empty `clean` when the LLM was explicitly asked to clean the text
+            if not fast_clean_ok and not parsed.clean.strip():
                 return False
             # Verify no unknown placeholders were hallucinated
             for m in PLACEHOLDER_RE.findall(parsed.enhanced):
@@ -529,7 +559,7 @@ class PromptEngine:
                 system_prompt,
                 user_msg,
                 json_schema=schema,
-                max_tokens=320,
+                max_tokens=max_tokens,
                 post_guard=_validate_mode2,
             )
             parsed = CleanImproved.model_validate(extract_json_object(llm_res.text))
@@ -586,7 +616,15 @@ class PromptEngine:
             and schema_setting != "default"
             and Path(schema_setting).exists()
         )
+        if is_custom_schema:
+            system_prompt = (
+                f"{system_prompt}\n"
+                f"Output a JSON object conforming strictly to this custom JSON Schema:\n"
+                f"{json.dumps(schema, ensure_ascii=False)}"
+            )
         user_msg = build_user_message(pipe_res.masked_text, self.input_type, pipe_res.vocab_hints)
+        est_in_tokens = max(16, len(pipe_res.masked_text) // 4)
+        max_tokens = min(1024, max(384, int(1.5 * est_in_tokens + 256)))
 
         def _parse_and_validate_mode3(raw_json_str: str) -> StructuredPrompt | dict[str, Any]:
             data = extract_json_object(raw_json_str)
@@ -630,7 +668,7 @@ class PromptEngine:
                     system_prompt,
                     cur_user_msg,
                     json_schema=schema,
-                    max_tokens=384,
+                    max_tokens=max_tokens,
                     exclude_providers=failed_providers if failed_providers else None,
                 )
             except LLMError:

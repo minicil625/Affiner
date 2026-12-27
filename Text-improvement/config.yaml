@@ -52,11 +52,21 @@ providers:
     models:
       fast: "gpt-4o-mini"
       quality: "gpt-4o"
+    limits:
+      rpm: 10
+      rpd: 150
+      tpm: 8000
+      tpd: 100000
   mistral:
     enabled: false
     models:
       fast: "mistral-small-latest"
       quality: "mistral-small-latest"
+    limits:
+      rpm: 10
+      rpd: 500
+      tpm: 50000
+      tpd: 500000
 
 routing:
   clean_only:

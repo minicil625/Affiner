@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Final, Literal
 
-from promptcore.vocab import Vocabulary
+from promptcore.vocab import AMBIGUOUS_ENGLISH_TERMS, Vocabulary
 
 PunctuationMode = Literal["auto", "always", "never"]
 
@@ -67,7 +67,13 @@ def apply_vocabulary_casing(text: str, vocab: Vocabulary) -> str:
             return tok
         low = tok.lower()
         if low in vocab.canonical_map:
-            return vocab.canonical_map[low]
+            canon = vocab.canonical_map[low]
+            # Do not auto-capitalize everyday lowercase English words (e.g. "go", "render",
+            # "cursor", "resend") unless the user explicitly capitalized them or used an alias
+            # whose canonical form differs from the word (e.g. `golang` -> `Go`).
+            if low in AMBIGUOUS_ENGLISH_TERMS and low == canon.lower() and tok.islower():
+                return tok
+            return canon
         return tok
 
     return token_re.sub(_case_token, out)
@@ -78,11 +84,14 @@ _PYTHON_NONE_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 
+_TRAILING_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"⟦(\d+)⟧$")
+
 
 def apply_capitalization_and_punctuation(
     text: str,
     vocab: Vocabulary | None = None,
     sentence_punctuation: PunctuationMode = "auto",
+    spans: list[str] | None = None,
 ) -> str:
     """
     Apply vocabulary casing, standalone `I`, sentence-start capitalization,
@@ -135,6 +144,16 @@ def apply_capitalization_and_punctuation(
     # Check if already ends with terminal punctuation or closing fence/backtick
     if out[-1] in ".!?:;`" or out.endswith("```"):
         return out
+
+    # Check if text ends with a masked fenced code block (e.g. `Fix this:\n⟦0⟧` where spans[0] is ```...```)
+    if spans:
+        trail_ph = _TRAILING_PLACEHOLDER_RE.search(out)
+        if trail_ph:
+            ph_idx = int(trail_ph.group(1))
+            if 0 <= ph_idx < len(spans):
+                sp = spans[ph_idx].rstrip()
+                if sp.startswith(("```", "~~~")) or sp.endswith(("```", "~~~")):
+                    return out
 
     words = out.split()
     if sentence_punctuation == "auto":

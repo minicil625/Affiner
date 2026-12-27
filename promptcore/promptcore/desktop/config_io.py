@@ -120,6 +120,48 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def _split_yaml_value_and_comment(rest: str) -> tuple[str, str]:
+    """
+    Split the remainder of a YAML `key: <rest>` line into `(value_part, trailing_comment_and_eol)`,
+    ignoring `#` characters inside single- or double-quoted strings (e.g. `"#f59e0b"`).
+    """
+    eol = ""
+    if rest.endswith("\r\n"):
+        eol = "\r\n"
+        body = rest[:-2]
+    elif rest.endswith("\n"):
+        eol = "\n"
+        body = rest[:-1]
+    elif rest.endswith("\r"):
+        eol = "\r"
+        body = rest[:-1]
+    else:
+        body = rest
+
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(body):
+        if escaped:
+            escaped = False
+            continue
+        if in_double and ch == "\\":
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double and (idx == 0 or body[idx - 1].isspace()):
+            # Include leading whitespace before `#` in trailing comment
+            ws_start = idx
+            while ws_start > 0 and body[ws_start - 1] in (" ", "\t"):
+                ws_start -= 1
+            return body[:ws_start], body[ws_start:] + eol
+
+    return body, eol
+
+
 def save_config_field(
     config_path: Path | str,
     section: str,
@@ -137,10 +179,9 @@ def save_config_field(
             lines = raw_text.splitlines(keepends=True)
             sec_header_re = re.compile(rf"^({re.escape(section)}\s*:\s*(?:#.*)?\r?\n?)$")
             top_level_re = re.compile(r"^[A-Za-z0-9_]+\s*:")
-            # Match exact 2-space indentation so nested 4-space keys inside the section are not matched
-            key_line_re = re.compile(
-                rf"^(  {re.escape(key)}\s*:\s*)([^\r\n#]*?)(\s*(?:#.*)?\r?\n?)$"
-            )
+            # Match exact 2-space indentation so nested 4-space keys inside the section are not matched.
+            # Use horizontal [ \t]* (never \s*) so a newline after `key:` is not absorbed into prefix!
+            key_prefix_re = re.compile(rf"^(  {re.escape(key)}[ \t]*:[ \t]*)(.*)$", re.DOTALL)
 
             in_section = False
             replaced = False
@@ -154,10 +195,28 @@ def save_config_field(
                         lines.insert(idx, f"  {key}: {scalar_str}\n")
                         replaced = True
                         break
-                    m_key = key_line_re.match(line)
+                    m_key = key_prefix_re.match(line)
                     if m_key:
-                        prefix, _, trailing = m_key.groups()
-                        lines[idx] = f"{prefix}{scalar_str}{trailing}"
+                        prefix, rest = m_key.groups()
+                        old_val, trailing = _split_yaml_value_and_comment(rest)
+                        if not trailing.endswith(("\n", "\r")):
+                            trailing += "\n"
+                        sep = "" if prefix.endswith((" ", "\t")) else " "
+                        lines[idx] = f"{prefix}{sep}{scalar_str}{trailing}"
+                        # If the previous value was a block collection (empty inline value followed by
+                        # deeper-indented `- item` or nested key lines), drop those orphaned child lines.
+                        if not old_val.strip():
+                            del_idx = idx + 1
+                            while del_idx < len(lines):
+                                nxt = lines[del_idx]
+                                stripped_nxt = nxt.lstrip(" ")
+                                indent = len(nxt) - len(stripped_nxt)
+                                if stripped_nxt.startswith("#") or not stripped_nxt.strip():
+                                    break
+                                if indent >= 4 or (indent >= 2 and stripped_nxt.startswith("- ")):
+                                    lines.pop(del_idx)
+                                    continue
+                                break
                         replaced = True
                         break
 

@@ -27,11 +27,27 @@ from symspellpy import SymSpell, Verbosity
 
 logger = logging.getLogger(__name__)
 
-VOCAB_BOOST_FREQ: Final[int] = 10_000_000_000
 HIGH_FREQ_THRESHOLD: Final[int] = 5_000
 
-# Word tokenizer that captures words along with their character spans
-_WORD_RE: Final[re.Pattern[str]] = re.compile(r"(?<![⟦\d])([A-Za-z']{2,})(?![⟧\d])")
+# Word tokenizer with strict non-alphanumeric boundaries so tokens like `http2`, `base64`, `llama3`,
+# `snake_case`, and single-quoted `'hello'` are never sliced or stripped.
+_WORD_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![⟦A-Za-z0-9_])([A-Za-z]+(?:'[A-Za-z]+)?)(?![⟧A-Za-z0-9_])"
+)
+
+# Common English contractions that do not appear with apostrophes in frequency_dictionary_en_82_765.txt
+_COMMON_CONTRACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        "ain't", "aren't", "can't", "couldn't", "didn't", "doesn't", "don't",
+        "hadn't", "hasn't", "haven't", "he'd", "he'll", "he's", "here's",
+        "how's", "i'd", "i'll", "i'm", "i've", "isn't", "it'd", "it'll", "it's",
+        "let's", "mustn't", "shan't", "she'd", "she'll", "she's", "shouldn't",
+        "that'd", "that'll", "that's", "there's", "they'd", "they'll", "they're",
+        "they've", "wasn't", "we'd", "we'll", "we're", "we've", "weren't",
+        "what's", "where's", "who's", "won't", "wouldn't", "you'd", "you'll",
+        "you're", "you've",
+    }
+)
 
 # High-frequency seed words & common developer vocabulary so tests work even before external dict download
 _SEED_ENGLISH_FREQUENCIES: Final[dict[str, int]] = {
@@ -244,6 +260,26 @@ _SEED_ENGLISH_FREQUENCIES: Final[dict[str, int]] = {
     "maintenance": 265_000_000,
     "independent": 295_000_000,
     "existence": 215_000_000,
+    "config": 240_000_000,
+    "configs": 120_000_000,
+    "params": 150_000_000,
+    "args": 140_000_000,
+    "kwargs": 95_000_000,
+    "stdout": 110_000_000,
+    "stderr": 110_000_000,
+    "stdin": 100_000_000,
+    "await": 150_000_000,
+    "struct": 130_000_000,
+    "enum": 120_000_000,
+    "tuple": 110_000_000,
+    "bool": 130_000_000,
+    "mutex": 95_000_000,
+    "hotkeys": 95_000_000,
+    "regex": 140_000_000,
+    "repo": 180_000_000,
+    "repos": 130_000_000,
+    "webhook": 110_000_000,
+    "webhooks": 95_000_000,
 }
 
 # Explicit high-confidence typo overrides for very common 3-4 char transpositions
@@ -456,10 +492,14 @@ class TypoEngine:
 
     def _initialize_symspell(self) -> None:
         try:
-            with ExitStack() as stack, self._lock:
+            with self._lock:
                 if self._symspell is not None:
                     return
+                extra_dicts = list(self.extra_dictionaries)
 
+            # Perform all file I/O and SymSpell index construction OUTSIDE `self._lock` so
+            # cold-start `process_masked_text()` never blocks past its 25 ms timeout.
+            with ExitStack() as stack:
                 sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
                 loaded_from_cache = False
                 dict_file = self._resolve_dictionary_path(stack)
@@ -479,7 +519,7 @@ class TypoEngine:
                     if dict_file and dict_file.exists():
                         sym.load_dictionary(str(dict_file), term_index=0, count_index=1, encoding="utf-8")
 
-                    for extra_path_str in self.extra_dictionaries:
+                    for extra_path_str in extra_dicts:
                         extra_path = Path(extra_path_str)
                         if extra_path.exists():
                             try:
@@ -497,22 +537,15 @@ class TypoEngine:
                         except Exception as exc:
                             logger.debug("Could not write SymSpell JSON cache: %s", exc)
 
-                # Boost all vocabulary terms and shorthand keys so they are never treated as typos
-                self._boost_protected_words(sym)
-                self._symspell = sym
+            # Protected vocabulary & shorthand words are exempted in `_is_known_word()` rather
+            # than inserted at 10B frequency, so they never poison normal English typo rankings.
+            with self._lock:
+                if self._symspell is None:
+                    self._symspell = sym
         finally:
             with self._lock:
                 self._loading = False
             self._ready.set()
-
-    def _boost_protected_words(self, sym: SymSpell) -> None:
-        for word in self.vocab.known_words:
-            if len(word) >= 2:
-                sym.create_dictionary_entry(word.lower(), VOCAB_BOOST_FREQ)
-        for key in self.shorthand_keys:
-            clean = re.sub(r"[^a-z]", "", key.lower())
-            if len(clean) >= 2:
-                sym.create_dictionary_entry(clean, VOCAB_BOOST_FREQ)
 
     def refresh_vocabulary(self, vocab: Vocabulary, shorthand_keys: set[str] | None = None) -> None:
         """Called on hot-reload of `vocabulary.txt` or `shorthand.txt` (Task 4.5)."""
@@ -521,9 +554,7 @@ class TypoEngine:
             self.vocab = vocab
             if shorthand_keys is not None:
                 self.shorthand_keys = {k.lower() for k in shorthand_keys}
-            if self._symspell is not None:
-                self._boost_protected_words(self._symspell)
-            elif self.enabled:
+            if self._symspell is None and self.enabled:
                 need_start = True
         if need_start:
             self._start_loader(lazy=True)
@@ -531,10 +562,22 @@ class TypoEngine:
     def _is_known_word(self, low_word: str, sym: SymSpell | None = None) -> bool:
         if low_word in self.vocab.known_words or low_word in self.shorthand_keys:
             return True
-        if low_word in _SEED_ENGLISH_FREQUENCIES:
+        if low_word in _SEED_ENGLISH_FREQUENCIES or low_word in _COMMON_CONTRACTIONS:
             return True
         active_sym = sym if sym is not None else self._symspell
-        return bool(active_sym and low_word in active_sym.words)
+        if active_sym and low_word in active_sym.words:
+            return True
+        # Possessives like `user's`, `server's`, `FastAPI's` when stem is known
+        if low_word.endswith("'s") and len(low_word) >= 4:
+            stem = low_word[:-2]
+            if (
+                stem in self.vocab.known_words
+                or stem in self.shorthand_keys
+                or stem in _SEED_ENGLISH_FREQUENCIES
+                or (active_sym and stem in active_sym.words)
+            ):
+                return True
+        return False
 
     def process_masked_text(
         self,
@@ -588,66 +631,100 @@ class TypoEngine:
                 unresolved_typos=unresolved_cold,
             )
 
-        # Evaluate tokens for the non-English language guard (> 40% unknown ratio)
-        # Note: words that are within edit distance <= 2 of a known English word (or in _EXACT_COMMON_TYPOS)
-        # are counted as English typos, NOT foreign-language words!
-        candidate_tokens: list[re.Match[str]] = []
+        # Single-pass SymSpell lookup + language guard:
+        # - Uses consistent `max_dist = 1 if len <= 5 else 2` (never dist=2 on short foreign words).
+        # - Detects non-English if >40% of candidate words have no confident English fix, OR if >=75%
+        #   of candidate words (>=4 words) are unknown in English (catches short-word Spanish/etc.).
+        candidate_count = 0
         truly_foreign_count = 0
+        raw_unknown_count = 0
+        # Map match index -> (replacement_or_None, is_unresolved)
+        decisions: dict[int, tuple[str | None, bool]] = {}
 
-        for m in matches:
+        for idx, m in enumerate(matches):
             tok = m.group(1)
             # Skip words with inner capitals (e.g. camelCase / PascalCase) or <= 2 chars
             if len(tok) <= 2 or any(c.isupper() for c in tok[1:]):
                 continue
-            candidate_tokens.append(m)
+            candidate_count += 1
             low = tok.lower()
-            if self._is_known_word(low, sym=sym) or low in _EXACT_COMMON_TYPOS:
+            if self._is_known_word(low, sym=sym):
                 continue
-            suggestions = sym.lookup(low, Verbosity.TOP, max_edit_distance=2)
-            if not suggestions or suggestions[0].count < HIGH_FREQ_THRESHOLD:
-                truly_foreign_count += 1
+            if low in _EXACT_COMMON_TYPOS:
+                decisions[idx] = (_match_case(tok, _EXACT_COMMON_TYPOS[low]), False)
+                continue
 
-        if len(candidate_tokens) >= 3:
-            unknown_ratio = truly_foreign_count / len(candidate_tokens)
-            if unknown_ratio > 0.40:
+            raw_unknown_count += 1
+
+            # Handle apostrophe tokens explicitly so possessives/contractions never lose `'`
+            if "'" in low:
+                if low.endswith("'s") and len(low) >= 4:
+                    stem = low[:-2]
+                    stem_max = 1 if len(stem) <= 5 else 2
+                    stem_sugg = sym.lookup(stem, Verbosity.TOP, max_edit_distance=stem_max)
+                    if (
+                        stem_sugg
+                        and stem_sugg[0].distance <= stem_max
+                        and stem_sugg[0].count >= HIGH_FREQ_THRESHOLD
+                    ):
+                        fixed_stem = _match_case(tok[:-2], stem_sugg[0].term)
+                        decisions[idx] = (fixed_stem + tok[-2:], False)
+                    else:
+                        truly_foreign_count += 1
+                        decisions[idx] = (None, True)
+                else:
+                    # Unknown contraction/apostrophe word: leave intact & flag unresolved
+                    truly_foreign_count += 1
+                    decisions[idx] = (None, True)
+                continue
+
+            max_dist = 1 if len(low) <= 5 else 2
+            suggestions = sym.lookup(low, Verbosity.TOP, max_edit_distance=max_dist)
+            if (
+                suggestions
+                and suggestions[0].distance <= max_dist
+                and suggestions[0].count >= HIGH_FREQ_THRESHOLD
+            ):
+                decisions[idx] = (_match_case(tok, suggestions[0].term), False)
+            else:
+                truly_foreign_count += 1
+                decisions[idx] = (None, True)
+
+        if candidate_count >= 3:
+            foreign_ratio = truly_foreign_count / candidate_count
+            raw_unknown_ratio = raw_unknown_count / candidate_count
+            if (
+                foreign_ratio > 0.40
+                or (candidate_count >= 4 and raw_unknown_ratio >= 0.60)
+                or (candidate_count >= 4 and raw_unknown_ratio >= 0.50 and truly_foreign_count >= 1)
+            ):
                 return masked_text, FastPathSignals(
                     word_count=len(matches),
                     non_english=True,
                     unresolved_typos=0,
                 )
 
-        # Perform typo correction
+        # Apply precomputed single-pass corrections
         unresolved_typos = 0
         pieces: list[str] = []
         last_idx = 0
 
-        for m in matches:
+        for idx, m in enumerate(matches):
             start, end = m.span(1)
             tok = m.group(1)
             pieces.append(masked_text[last_idx:start])
             last_idx = end
 
-            # Skip rule: <= 2 chars, inner capitals, or already known
-            if len(tok) <= 2 or any(c.isupper() for c in tok[1:]):
+            decision = decisions.get(idx)
+            if decision is None:
                 pieces.append(tok)
                 continue
-
-            low = tok.lower()
-            if self._is_known_word(low, sym=sym):
-                pieces.append(tok)
-                continue
-
-            # Check deterministic common transposition table first
-            if low in _EXACT_COMMON_TYPOS:
-                pieces.append(_match_case(tok, _EXACT_COMMON_TYPOS[low]))
-                continue
-
-            max_dist = 1 if len(low) <= 5 else 2
-            suggestions = sym.lookup(low, Verbosity.TOP, max_edit_distance=max_dist)
-            if suggestions and suggestions[0].distance <= max_dist and suggestions[0].count >= HIGH_FREQ_THRESHOLD:
-                pieces.append(_match_case(tok, suggestions[0].term))
+            replacement, is_unresolved = decision
+            if replacement is not None:
+                pieces.append(replacement)
             else:
-                unresolved_typos += 1
+                if is_unresolved:
+                    unresolved_typos += 1
                 pieces.append(tok)
 
         pieces.append(masked_text[last_idx:])

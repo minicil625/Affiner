@@ -163,4 +163,5 @@ def test_key_redacting_formatter_scrubs_secrets_from_logs(monkeypatch: pytest.Mo
     )
     formatted = formatter.format(record)
     assert fake_secret not in formatted
-    assert "[REDACTED:groq:gsk_...321]" in formatted
+    assert "321" not in formatted
+    assert "[REDACTED:groq]" in formatted

@@ -138,10 +138,24 @@ def apply_stt_guards(
     if is_hallucinated_phrase(cleaned_text, audio_seconds=result.audio_seconds):
         cleaned_text = ""
 
+    kept_words = []
+    if cleaned_text and result.word_confidences:
+        if result.segments and len(kept_segments) < len(result.segments):
+            from collections import Counter
+
+            allowed_tokens = Counter(re.findall(r"[a-z0-9']+", cleaned_text.lower()))
+            for wc in result.word_confidences:
+                norm_w = re.sub(r"[^a-z0-9']+", "", wc.word.lower())
+                if norm_w and allowed_tokens[norm_w] > 0:
+                    allowed_tokens[norm_w] -= 1
+                    kept_words.append(wc)
+        else:
+            kept_words = list(result.word_confidences)
+
     return TranscriptResult(
         text=cleaned_text,
         segments=kept_segments,
-        word_confidences=result.word_confidences if cleaned_text else [],
+        word_confidences=kept_words,
         backend=result.backend,
         model=result.model,
         ms=result.ms,

@@ -90,7 +90,7 @@ Affiner/
 │   │   ├── tray_app.py        system tray icon + menu
 │   │   ├── config.py, wizard.py (+ thin wrappers over promptcore.desktop)
 │   ├── config.yaml, vocabulary.txt (user overrides), shorthand.txt
-│   └── scripts/               setup.ps1, build.ps1, vendor.ps1
+│   └── scripts/               setup.ps1, build.ps1
 ├── Speech-to-text/      ← VoicePrompt AI: Windows desktop app for push-to-talk speech
 │   ├── voiceprompt/
 │   │   ├── main.py            orchestrator (PTT/toggle recording, incremental STT, promptcore, paste)
@@ -100,7 +100,7 @@ Affiner/
 │   │   ├── stt/               STT router: Groq Whisper Turbo, Gemini Audio, optional faster-whisper
 │   │   ├── injector.py, tray_app.py, config.py, wizard.py (+ wrappers over promptcore.desktop)
 │   ├── config.yaml, vocabulary.txt (user overrides), models/silero_vad.onnx (downloaded by setup.ps1)
-│   └── scripts/               setup.ps1, build.ps1, check_stt.py, benchmark_stt.py
+│   └── scripts/               setup.ps1, build.ps1, check_stt.py
 └── launch-video/        ← Deterministic 1080×1920 @ 60fps launch video pipeline
     ├── scene_v5.html, affiner_launch_video_preview.html
     ├── generate_audio_v5.mjs  48 kHz procedural Web Audio soundtrack
@@ -161,7 +161,7 @@ sequenceDiagram
     H->>A: capture 16 kHz mono audio
     U->>H: release Ctrl+Win (0xE8 mask suppresses Start menu)
     A->>A: trim leading/trailing silence (Silero VAD)
-    A->>S: transcribe trimmed WAV audio
+    A->>S: transcribe trimmed FLAC/WAV audio
     S-->>E: raw transcript
     E->>E: process(transcript, mode, input_type="transcript")
     E-->>C: refined prompt
@@ -175,13 +175,13 @@ The rest of this document zooms into each box.
 ## 4. Part A: Shared Desktop Primitives & TextPrompt AI (`promptcore.desktop` + `Text-improvement/textprompt`)
 
 Both desktop apps share common Windows and Tkinter building blocks inside [`promptcore/promptcore/desktop/`](promptcore/promptcore/desktop/):
-- `win32_keys.py` — `SendInput` key simulation, modifier release, and terminal copy/paste mappings.
-- `win32_process.py` — foreground window HWND, process name lookup (`psutil`), and UIPI admin elevation detection.
+- `win32_keys.py` — `SendInput` key simulation, modifier release, shortcut parsing, and AltGr layout conflict detection (terminal shortcut overrides live in each app's `config.yaml`).
+- `win32_process.py` — foreground window HWND, process name lookup (`psutil` + Win32 fallback), UIPI admin elevation detection, and multi-format clipboard backup/restore with Windows Clipboard History privacy markers.
 - `overlay.py` — non-focus-stealing floating Tkinter status pill.
 - `dialogs.py` — single-thread Tkinter dialog host (API key wizard, "Add word to vocabulary…" prompt) so Tk is never called from background threads.
-- `runtime.py` — single-instance named mutex, key-redacting rotating file logger, and `watchdog` config reload helpers.
+- `runtime.py` — single-instance named mutex and key-redacting rotating file logger.
 - `sounds.py` — short non-blocking system audio cues.
-- `config_io.py` — comment-preserving atomic YAML config saves.
+- `config_io.py` — comment-preserving atomic YAML config saves and `watchdog` hot-reload watcher.
 
 Thin wrapper modules (`keys.py`, `overlay.py`, `sounds.py`) inside `textprompt/` and `voiceprompt/` re-export these primitives so each app stays clean and DRY.
 
@@ -216,7 +216,7 @@ If you press the hotkey while a job is still running, `busy_behavior: ignore` sh
 #### Logging with key redaction
 Logs go to `%APPDATA%\TextPrompt\logs\textprompt.log` (and `%APPDATA%\VoicePrompt\logs\voiceprompt.log` for VoicePrompt).
 - `RotatingFileHandler` caps the file at about 2 MB and keeps 3 old copies, like a notebook that starts a new page instead of growing forever.
-- `KeyRedactingFormatter` scans every log line and replaces any API key or bearer token with `[REDACTED:groq:gsk_...xyz]`, so secrets never land on disk.
+- `KeyRedactingFormatter` scans every log line and replaces any API key or bearer token with `[REDACTED:groq]` / `[REDACTED]`, so secrets never land on disk.
 - Your selected text or transcript is **not logged** unless `debug_log_text: true` (and even then, excluded apps like password managers are never logged).
 
 #### The timing log line
@@ -305,10 +305,10 @@ Windows keeps a **counter** that goes up by 1 every time the clipboard changes. 
 Windows has a security rule called **UIPI** (User Interface Privilege Isolation): a normal program **cannot send keystrokes to a "Run as administrator" program**. **Analogy:** a regular employee can't walk into the CEO's office and type on their keyboard. `win32_process.py` checks the target's **token** (`OpenProcessToken`, `GetTokenInformation(TokenElevation)`), and if it's elevated, shows "Run TextPrompt as admin to use in this window" instead of failing silently.
 
 #### `max_chars`
-Selections are capped at 6,000 characters by default to stay comfortably within free-tier token limits. If you select more than `max_chars`, `text_capture.py` immediately restores your original clipboard and raises `SelectionTooLongError`, showing a clear notice instead of silently truncating or burning API quota.
+Selections are capped at 6,000 characters by default to stay comfortably within free-tier token limits. If you select more than `max_chars`, `text_capture.py` returns `CaptureResult(truncated=True, original_length=...)`, and `main.py` immediately restores your original clipboard and shows a clear notice instead of silently truncating or burning API quota.
 
 #### CRLF vs LF
-Windows ends lines with two characters, `\r\n` (CRLF). Most code uses just `\n` (LF). Text is normalized to `\n` inside the engine and converted back to `\r\n` before pasting.
+Windows ends lines with two characters, `\r\n` (CRLF). Most code uses just `\n` (LF). Text is normalized to `\n` inside the engine and converted back to `\r\n` before pasting (preserving any trailing newline from a full-line selection).
 
 ---
 
@@ -338,19 +338,19 @@ A naive spell-checker compares your word against all 82,000 dictionary words, wh
 **Analogy:** instead of comparing a suspect's face to every photo in the city, you pre-sort photos by distinctive features and only check the matching drawer.
 
 #### Frequency dictionary
-`frequency_dictionary_en_82_765.txt` lists words with how common they are. When several corrections are possible (`teh → the/ten/tea`), the most frequent wins. The code also adds:
+`frequency_dictionary_en_82_765.txt` (bundled directly with `symspellpy`) lists words with how common they are. When several corrections are possible (`teh → the/ten/tea`), the most frequent wins. The code also adds:
 - **Seed words** (`_SEED_ENGLISH_FREQUENCIES`) such as "endpoint", "authentication" and "provider", so developer terms are known.
-- **Vocabulary boost:** every word in the canonical + user `vocabulary.txt` gets a huge count, so `FastAPI` is never "corrected" into something else.
+- **Vocabulary exemption:** every word in the canonical + user `vocabulary.txt` is treated as a known word and skipped by the spell-checker, so `FastAPI` or `groq` is never "corrected" into something else and never hijacks normal English typo suggestions.
 
 #### Rules for safety
-A token is skipped if it is ≤ 2 letters, has inner capitals (`camelCase`), contains digits, or is a placeholder `⟦n⟧`. A suggestion is only accepted if it's close enough (distance 1 for short words, 2 for longer ones).
+A token is skipped if it is ≤ 2 letters, has inner capitals (`camelCase`), contains digits, is adjacent to alphanumeric characters (`v2`, `utf8`), or is a placeholder `⟦n⟧`. A suggestion is only accepted if it's close enough (distance 1 for short words, 2 for longer ones).
 
 #### Language guard
-If more than 40% of the words are unknown, the text is probably **not English** (e.g. Indonesian). The spell-checker then stops, so it doesn't "fix" `tolong` into `long`, and it sets `non_english=True` so the AI is used instead.
+If more than 40% of the words are unknown (or ≥ 4 candidate words with ≥ 75% unknown), the text is probably **not English** (e.g. Indonesian or Spanish). The spell-checker then stops, so it doesn't "fix" `tolong` into `long`, and it sets `non_english=True` so the AI is used instead.
 
 #### Lazy loading and safe JSON cache (`symspell.json`)
 - Building the SymSpell index takes a few seconds, so it happens in a **background thread** at startup ("lazy loading").
-- The built index is saved as plain **`symspell.json`** (never Python `pickle`) keyed by a fingerprint of the source dictionary and vocabulary. Next startup loads the JSON index directly, avoiding arbitrary-code-execution risks while keeping startup fast. **Analogy:** meal-prepping on Sunday in labeled glass containers instead of cooking from scratch every day.
+- The built index is saved as plain **`symspell.json`** (never Python `pickle`) keyed by a fingerprint of the source frequency dictionary files. Next startup loads the JSON index directly, avoiding arbitrary-code-execution risks while keeping startup fast. **Analogy:** meal-prepping on Sunday in labeled glass containers instead of cooking from scratch every day.
 
 ---
 
@@ -743,7 +743,7 @@ Lookup order: keyring first, then environment variables like `GROQ_API_KEY`.
 **Unit tests** are small programs that check your code automatically: "given this input, I expect this output". Run them across all three packages (`promptcore/tests`, `Speech-to-text/tests`, `Text-improvement/tests`) and you know nothing broke.
 - `promptcore/tests/`: masking round-trips, rule pipeline cases, canonical + override vocabulary tests, `PromptEngine` chunking/fallback, and `respx` HTTP-mocked router tests (faking 429s, timeouts, 401s without touching the internet—**analogy:** a flight simulator for engine failures).
 - `Speech-to-text/tests/`: Silero VAD trimming, STT routing/guards, PTT hold-guard & `0xE8` mask behavior, incremental chunking, and transcript eval fixtures.
-- `Text-improvement/tests/`: clipboard capture/injection, `SelectionTooLongError`, Undo, SymSpell typo accuracy + safe `symspell.json` cache (reusing a session-scoped `conftest.py` fixture so the whole suite finishes in seconds), latency budgets, and privacy hardening.
+- `Text-improvement/tests/`: clipboard capture/injection, `max_chars` truncation guard, Undo, SymSpell typo accuracy + safe `symspell.json` cache (reusing a session-scoped `conftest.py` fixture so the whole suite finishes in seconds), latency budgets, and privacy hardening.
 
 ### 9.2 Evaluation (`scripts/run_eval.py`)
 Tests check exact rules. The **eval** measures *quality* on 155 cases (50 hand-written + 105 synthetic typo cases) against KPIs. It **caches every AI response** to `recorded_responses/` so re-running the eval doesn't burn free quota.
@@ -755,8 +755,8 @@ Check each API key, benchmark real latency from *your* internet connection (TTFT
 ### 9.4 PyInstaller (`textprompt.spec` & `voiceprompt.spec`) 📦
 **PyInstaller** bundles Python, your code, libraries, and `promptcore` data files (prompts + canonical `vocabulary.txt`) into a folder with `TextPromptAI.exe` or `VoicePromptAI.exe`, so users don't need Python installed. "One-folder" mode puts support files in `_internal/`. `console=False` means no black terminal window appears. `hiddenimports` lists modules PyInstaller can't detect automatically.
 
-### 9.5 Setup scripts (`setup.ps1`, `build.ps1`, `vendor.ps1`)
-PowerShell scripts prompt for confirmation before installing `uv` if missing, sync workspace dependencies, download verified assets (MIT SymSpell frequency dictionary for TextPrompt; SHA-256-verified Silero VAD v5.1.2 ONNX for VoicePrompt), launch the key wizard, and build standalone executables.
+### 9.5 Setup scripts (`setup.ps1`, `build.ps1`)
+PowerShell scripts prompt for confirmation before installing `uv` if missing, sync workspace dependencies, verify/fetch assets (verifying the bundled MIT SymSpell dictionary for TextPrompt; downloading SHA-256-verified Silero VAD v5.1.2 ONNX for VoicePrompt), launch the key wizard, and build standalone executables via `uv run --with pyinstaller`.
 
 ### 9.6 Launch Video Pipeline (`launch-video/`) 🎬
 A deterministic 1080×1920 @ 60fps promo film built entirely from code:

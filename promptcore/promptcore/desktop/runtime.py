@@ -106,7 +106,8 @@ class SingleInstanceLock:
         handle = kernel32.CreateMutexW(None, False, self.name)
         last_err = ctypes.get_last_error()
         if not handle:
-            return True
+            # ERROR_ACCESS_DENIED (5) means an elevated sibling already owns this Global mutex.
+            return last_err != 5
         if last_err == ERROR_ALREADY_EXISTS:
             kernel32.CloseHandle(handle)
             return False

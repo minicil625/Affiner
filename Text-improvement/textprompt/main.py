@@ -129,6 +129,9 @@ class TextPromptOrchestrator:
         self._ui_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hotkey-ui")
         self._busy_lock = threading.Lock()
         self._is_busy = False
+        self._pending_jobs = 0
+        self._stop_lock = threading.Lock()
+        self._stopping = False
         self._stop_event = threading.Event()
 
         self.hotkeys = HotkeyManager(
@@ -218,14 +221,18 @@ class TextPromptOrchestrator:
 
     def reload_all(self) -> None:
         """Hot-reload `config.yaml`, `vocabulary.txt`, `shorthand.txt`, and `providers.yaml`."""
+        hotkeys_to_reload = None
         with self._reload_lock:
             new_settings = load_app_settings(
                 self.config_path,
                 on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
             )
             old_hotkeys = self.settings.hotkeys
+            old_default_mode = self.settings.modes.default
             clear_secret_cache()
             self.settings = new_settings
+            if new_settings.modes.default != old_default_mode:
+                self.active_mode = new_settings.modes.default
             self.engine.settings = new_settings
             self.engine.router.settings = new_settings
             self.engine.router.reset_state()
@@ -252,10 +259,20 @@ class TextPromptOrchestrator:
             self.sounds.done_sound = new_settings.ui.done_sound
 
             if new_settings.hotkeys != old_hotkeys:
-                self.hotkeys.reload(new_settings.hotkeys)
+                hotkeys_to_reload = new_settings.hotkeys
 
             self.engine.cache.clear()
-            logger.info("Hot-reload complete.")
+            idle_state = self.tray.get_idle_state()
+
+        # Reload OS hotkeys & tray badge outside _reload_lock to prevent AB-BA deadlock
+        # with _on_hotkey_pressed running on the Win32 hotkey thread.
+        if hotkeys_to_reload is not None:
+            self.hotkeys.reload(hotkeys_to_reload)
+        with self._busy_lock:
+            busy_now = self._is_busy
+        if not busy_now:
+            self.tray.set_state(idle_state)
+        logger.info("Hot-reload complete.")
 
     def _prewarm_if_allowed(self, target_mode: ModeName, cur_settings: AppSettings) -> None:
         if not cur_settings.privacy.allow_cloud_text:
@@ -282,9 +299,10 @@ class TextPromptOrchestrator:
             self._ui_executor.submit(self._prewarm_if_allowed, target_mode, cur_settings)
 
         with self._busy_lock:
-            if self._is_busy and cur_settings.ui.busy_behavior == "ignore":
+            if (self._is_busy or self._pending_jobs > 0) and cur_settings.ui.busy_behavior == "ignore":
                 self.overlay.show_toast("Busy refining…", duration_ms=700, color="#f59e0b")
                 return
+            self._pending_jobs += 1
 
         self._work_queue.put(
             HotkeyEvent(action=event.action, mode=target_mode, timestamp=event.timestamp)
@@ -335,8 +353,12 @@ class TextPromptOrchestrator:
         finally:
             self.overlay.hide_progress()
 
+        paste_output = proc_res.output
+        if getattr(cap, "had_trailing_newline", False) and paste_output and not paste_output.endswith("\n"):
+            paste_output = f"{paste_output}\n"
+
         pasted_ok, paste_ms = replace_selection(
-            text=proc_res.output,
+            text=paste_output,
             backup=cap.backup,
             target_hwnd=cap.hwnd,
             process_name=cap.process_name,
@@ -346,12 +368,18 @@ class TextPromptOrchestrator:
         )
 
         if pasted_ok:
-            self.undo_mgr.record(
-                original_text=cap.text,
-                replaced_text=proc_res.output,
-                hwnd=cap.hwnd,
-                process_name=cap.process_name,
-            )
+            if not cap.local_only:
+                orig_for_undo = (
+                    f"{cap.text}\n"
+                    if getattr(cap, "had_trailing_newline", False) and not cap.text.endswith("\n")
+                    else cap.text
+                )
+                self.undo_mgr.record(
+                    original_text=orig_for_undo,
+                    replaced_text=paste_output,
+                    hwnd=cap.hwnd,
+                    process_name=cap.process_name,
+                )
             if proc_res.path == "fallback":
                 self.tray.set_state("offline", flash_back_ms=1500)
             else:
@@ -395,8 +423,11 @@ class TextPromptOrchestrator:
             except queue.Empty:
                 continue
 
+            is_trigger = event.action not in ("undo_last", "undo_tray")
             with self._busy_lock:
                 self._is_busy = True
+                if is_trigger and self._pending_jobs > 0:
+                    self._pending_jobs -= 1
             try:
                 if event.action == "undo_last":
                     with self._reload_lock:
@@ -457,16 +488,22 @@ class TextPromptOrchestrator:
             self.stop()
 
     def stop(self) -> None:
-        if self._stop_event.is_set():
-            return
-        self._stop_event.set()
-        self.hotkeys.stop()
-        self._ui_executor.shutdown(wait=False, cancel_futures=True)
-        self.watcher.stop()
-        self.overlay.stop()
-        self.tray.stop()
-        self.engine.conn_manager.close_all()
-        logger.info("TextPrompt AI stopped cleanly.")
+        with self._stop_lock:
+            if self._stopping:
+                return
+            self._stopping = True
+        try:
+            self.hotkeys.stop()
+            self._ui_executor.shutdown(wait=False, cancel_futures=True)
+            self.watcher.stop()
+            self.overlay.stop()
+            self.tray.stop()
+            self.engine.router.close()
+            self.engine.conn_manager.close_all()
+            logger.info("TextPrompt AI stopped cleanly.")
+        finally:
+            # Signal main loop to exit AFTER teardown finishes so daemon tray thread isn't killed mid-stop
+            self._stop_event.set()
 
 
 def main() -> int:
@@ -486,7 +523,10 @@ def main() -> int:
     try:
         app = TextPromptOrchestrator()
         if args.once:
-            app.handle_trigger_once(args.once, sync_restore=True)  # type: ignore[arg-type]
+            try:
+                app.handle_trigger_once(args.once, sync_restore=True)  # type: ignore[arg-type]
+            finally:
+                app.stop()
             return 0
         app.run()
         return 0

@@ -24,9 +24,13 @@ for rel_candidate in (
 datas += collect_data_files("promptcore")
 datas += collect_data_files("sounddevice")
 datas += collect_data_files("soundfile")
+datas += collect_data_files("_sounddevice_data")
+datas += collect_data_files("_soundfile_data")
 
 binaries = []
 binaries += collect_dynamic_libs("onnxruntime")
+binaries += collect_dynamic_libs("_sounddevice_data")
+binaries += collect_dynamic_libs("_soundfile_data")
 
 hiddenimports = (
     collect_submodules("promptcore")
@@ -76,7 +80,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
 )
@@ -86,7 +90,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name="VoicePromptAI",
 )

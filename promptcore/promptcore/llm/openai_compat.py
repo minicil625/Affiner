@@ -35,19 +35,22 @@ from promptcore.llm.net import ConnectionManager
 from promptcore.llm.providers import get_preset
 from promptcore.secrets import get as get_secret
 
-_OUTPUT_TAG_RE = re.compile(r"</?output>", re.IGNORECASE)
+_OPEN_OUTPUT_RE = re.compile(r"^\s*<output>", re.IGNORECASE)
+_CLOSE_OUTPUT_RE = re.compile(r"</output>\s*$", re.IGNORECASE)
 
 
 def _strip_output_tags(text: str) -> str:
-    """Strip `<output>` and `</output>` wrapper tags if present."""
+    """Strip outer `<output>` / `</output>` wrapper tags if present without mangling inner text."""
     cleaned = text.strip()
-    if "<output>" in cleaned.lower():
-        idx = cleaned.lower().find("<output>")
-        cleaned = cleaned[idx + len("<output>") :]
-    if "</output>" in cleaned.lower():
-        idx = cleaned.lower().rfind("</output>")
-        cleaned = cleaned[:idx]
-    return _OUTPUT_TAG_RE.sub("", cleaned).strip()
+    if _OPEN_OUTPUT_RE.search(cleaned):
+        cleaned = _OPEN_OUTPUT_RE.sub("", cleaned, count=1)
+        if "</output>" in cleaned.lower():
+            idx = cleaned.lower().rfind("</output>")
+            cleaned = cleaned[:idx]
+        return cleaned.strip()
+    if _CLOSE_OUTPUT_RE.search(cleaned):
+        cleaned = _CLOSE_OUTPUT_RE.sub("", cleaned, count=1)
+    return cleaned.strip()
 
 
 class OpenAICompatibleBackend:
@@ -303,8 +306,9 @@ class OpenAICompatibleBackend:
             in_tok = max(1, in_chars // 4)
         headers = {k.lower(): v for k, v in resp.headers.items()}
 
+        is_json_mode = "response_format" in payload
         return LLMResult(
-            text=_strip_output_tags(raw_text),
+            text=raw_text.strip() if is_json_mode else _strip_output_tags(raw_text),
             provider=provider,
             model=model,
             ttft_ms=total_ms,
@@ -386,13 +390,14 @@ class OpenAICompatibleBackend:
                         early_checked = True
                         if early_abort_check(accumulated[:40]):
                             raise LLMGuardAbortedError(
-                                f"Streaming early abort triggered on '{accumulated[:30]}'",
+                                "Streaming early abort triggered by answering-prefix guard",
                                 provider=provider,
                                 model=model,
                             )
 
         total_ms = (time.perf_counter() - t0) * 1000.0
-        full_text = _strip_output_tags("".join(chunks))
+        raw_full = "".join(chunks)
+        full_text = raw_full.strip() if "response_format" in payload else _strip_output_tags(raw_full)
         if in_tok == 0:
             msgs = payload.get("messages") or []
             in_chars = sum(len(str(m.get("content") or "")) for m in msgs if isinstance(m, dict))

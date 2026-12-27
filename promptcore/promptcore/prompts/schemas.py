@@ -63,12 +63,12 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     """
     Extract and parse a JSON object from `raw_text`, handling optional markdown code fences
     or leading/trailing prose when a provider falls back to plain text.
+    Tries direct `json.loads()` first so valid JSON whose string values contain code fences
+    is never mangled by fence extraction.
     """
     text = raw_text.strip()
-    fence_match = _JSON_FENCE_RE.search(text)
-    if fence_match:
-        text = fence_match.group(1).strip()
 
+    # 1. Try direct JSON parse first
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
@@ -76,14 +76,28 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    # Fallback: locate outermost `{ ... }`
+    # 2. Try markdown ```json ... ``` fence extraction
+    fence_match = _JSON_FENCE_RE.search(text)
+    if fence_match:
+        fenced = fence_match.group(1).strip()
+        try:
+            parsed = json.loads(fenced)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    # 3. Fallback: locate outermost `{ ... }`
     start = text.find("{")
     end = text.rfind("}")
     if start != -1 and end != -1 and end > start:
         candidate = text[start : end + 1]
-        parsed = json.loads(candidate)
-        if isinstance(parsed, dict):
-            return parsed
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
 
     raise ValueError("Could not parse a valid JSON object from model output")
 
@@ -94,5 +108,10 @@ def load_custom_schema(schema_setting: str) -> dict[str, Any]:
         return StructuredPrompt.model_json_schema()
     path = Path(schema_setting)
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                return parsed
+        except (OSError, json.JSONDecodeError):
+            pass
     return StructuredPrompt.model_json_schema()

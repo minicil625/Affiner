@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -19,6 +20,8 @@ from filelock import FileLock
 from promptcore.config import ProviderLimits, get_appdata_dir
 
 logger = logging.getLogger(__name__)
+
+_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.IGNORECASE)
 
 
 def _utc_day_str(now_ts: float | None = None) -> str:
@@ -35,6 +38,33 @@ def _parse_int_header(headers: dict[str, str], *keys: str) -> int | None:
             except ValueError:
                 continue
     return None
+
+
+def _parse_duration_seconds(raw: str | None) -> float | None:
+    """Parse numeric seconds or Go-style durations (`'14.2s'`, `'2m30s'`, `'23h59m'`)."""
+    if not raw:
+        return None
+    s = raw.strip()
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    parts = _DURATION_PART_RE.findall(s)
+    if not parts:
+        return None
+    total = 0.0
+    for val_s, unit in parts:
+        val = float(val_s)
+        u = unit.lower()
+        if u == "ms":
+            total += val / 1000.0
+        elif u == "s":
+            total += val
+        elif u == "m":
+            total += val * 60.0
+        elif u == "h":
+            total += val * 3600.0
+    return total
 
 
 class RateLimiter:
@@ -152,12 +182,12 @@ class RateLimiter:
         above `safety_margin` (default 10%).
         """
         norm = provider.strip().lower()
-        lim = self.limits.get(norm, ProviderLimits())
-        margin = self.safety_margin if safety_margin is None else safety_margin
-        keep_ratio = max(0.05, 1.0 - margin)
-
         now = time.time()
         with self._mem_lock:
+            lim = self.limits.get(norm, ProviderLimits())
+            margin = self.safety_margin if safety_margin is None else safety_margin
+            keep_ratio = max(0.05, 1.0 - margin)
+
             # 1. Check live header overrides if fresh (< 45 seconds old)
             override = self._header_overrides.get(norm)
             if override is not None:
@@ -223,8 +253,15 @@ class RateLimiter:
                 rem_rpd = _parse_int_header(headers, "x-ratelimit-remaining-requests-day")
                 generic_req = _parse_int_header(headers, "x-ratelimit-remaining-requests")
                 if generic_req is not None and rem_rpm is None and rem_rpd is None:
-                    # On Groq, x-ratelimit-remaining-requests is RPD; classify by scale vs lim.rpm
-                    if norm == "groq" or generic_req > lim.rpm:
+                    limit_req = _parse_int_header(headers, "x-ratelimit-limit-requests")
+                    reset_req_s = _parse_duration_seconds(headers.get("x-ratelimit-reset-requests"))
+                    is_daily_header = (
+                        norm == "groq"
+                        or (reset_req_s is not None and reset_req_s > 120.0)
+                        or (limit_req is not None and limit_req > lim.rpm * 2)
+                        or generic_req > lim.rpm
+                    )
+                    if is_daily_header:
                         rem_rpd = generic_req
                     else:
                         rem_rpm = generic_req

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import contextlib
 import os
 import subprocess
 import tempfile
@@ -138,7 +139,11 @@ def render_chunk(args: tuple[int, int, int, Path, str, str | None, bool]) -> Pat
                         t = frame / FPS
                         page.evaluate(f"window.renderAt({t:.6f})")
                         res = cdp.send("Page.captureScreenshot", {"format": "png"})
-                        ffmpeg_proc.stdin.write(base64.b64decode(res["data"]))
+                        try:
+                            ffmpeg_proc.stdin.write(base64.b64decode(res["data"]))
+                        except BrokenPipeError:
+                            # FFmpeg exited early; break cleanly so wait() + stderr_file report the real cause
+                            break
                         if (i + 1) % 120 == 0 or i + 1 == total:
                             elapsed = time.time() - t0
                             fps_actual = (i + 1) / max(0.01, elapsed)
@@ -149,7 +154,8 @@ def render_chunk(args: tuple[int, int, int, Path, str, str | None, bool]) -> Pat
                 finally:
                     browser.close()
 
-            ffmpeg_proc.stdin.close()
+            with contextlib.suppress(OSError):
+                ffmpeg_proc.stdin.close()
             ffmpeg_proc.wait()
         except Exception:
             if ffmpeg_proc is not None and ffmpeg_proc.poll() is None:

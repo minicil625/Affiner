@@ -14,6 +14,71 @@ from rapidfuzz import fuzz
 WORD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9+#._/-]+")
 DEFAULT_VOCAB_PATH: Final[Path] = Path(__file__).resolve().parent / "data" / "vocabulary.txt"
 
+# Common everyday English words that also appear as product/tool names in vocabulary.txt.
+# They remain available for `<vocabulary>` LLM hints and explicit alias mapping (e.g. `golang => Go`),
+# but are NOT unconditionally auto-capitalized in `apply_vocabulary_casing()` when written in lowercase.
+AMBIGUOUS_ENGLISH_TERMS: Final[frozenset[str]] = frozenset(
+    {
+        "go",
+        "render",
+        "resend",
+        "cursor",
+        "lambda",
+        "clerk",
+        "stripe",
+        "swift",
+        "rust",
+        "flask",
+        "pillow",
+        "yarn",
+        "helm",
+        "linear",
+        "notion",
+        "make",
+        "hatch",
+        "ruff",
+        "click",
+        "rich",
+        "black",
+        "poetry",
+        "ray",
+        "spark",
+        "vault",
+        "atlas",
+        "aurora",
+        "dart",
+        "elixir",
+        "ruby",
+        "express",
+        "echo",
+        "fiber",
+        "gin",
+        "rocket",
+        "warp",
+        "spring",
+        "rails",
+        "celery",
+        "temporal",
+        "fly",
+        "surge",
+        "railway",
+        "modal",
+        "edge",
+        "brave",
+        "arc",
+        "slack",
+        "discord",
+        "zoom",
+        "teams",
+        "bun",
+        "solid",
+        "ember",
+        "next",
+        "remix",
+        "astro",
+    }
+)
+
 
 class Vocabulary:
     """
@@ -22,7 +87,7 @@ class Vocabulary:
     Used by:
       1. `rules/capitalization.py` for deterministic casing
       2. `vocab.hints(text)` for exact + fuzzy `<vocabulary>` hints in the LLM user message
-      3. `textprompt/typo.py` to boost tech terms in SymSpell
+      3. `textprompt/typo.py` to exempt tech terms from SymSpell correction
     """
 
     def __init__(self, terms_map: dict[str, str] | None = None) -> None:
@@ -32,12 +97,14 @@ class Vocabulary:
         self.collapsed_map: dict[str, str] = {}
         # Set of all lowercase single-word tokens belonging to the vocabulary
         self.known_words: set[str] = set()
+        # User-added canonical terms (prioritized first in STT prompts so they aren't truncated)
+        self.user_terms: list[str] = []
 
         if terms_map:
             for k, v in terms_map.items():
                 self.add_entry(k, v)
 
-    def add_entry(self, alias: str, canonical: str | None = None) -> None:
+    def add_entry(self, alias: str, canonical: str | None = None, *, is_user: bool = False) -> None:
         clean_alias = alias.strip()
         if not clean_alias or clean_alias.startswith("#"):
             return
@@ -47,6 +114,9 @@ class Vocabulary:
 
         self.canonical_map[low_alias] = clean_canonical
         self.canonical_map.setdefault(low_canon, clean_canonical)
+
+        if is_user and clean_canonical not in self.user_terms:
+            self.user_terms.append(clean_canonical)
 
         collapsed_alias = re.sub(r"[\s._-]+", "", low_alias)
         if len(collapsed_alias) >= 3:
@@ -61,7 +131,7 @@ class Vocabulary:
         for part in re.findall(r"[A-Za-z0-9]+", low_canon):
             self.known_words.add(part)
 
-    def _merge_file(self, file_path: Path) -> None:
+    def _merge_file(self, file_path: Path, *, is_user: bool = False) -> None:
         if not file_path.exists():
             return
         for raw_line in file_path.read_text(encoding="utf-8").splitlines():
@@ -70,17 +140,31 @@ class Vocabulary:
                 continue
             if "=>" in line:
                 left, right = line.split("=>", 1)
-                self.add_entry(left.strip(), right.strip())
+                self.add_entry(left.strip(), right.strip(), is_user=is_user)
             else:
-                self.add_entry(line, line)
+                self.add_entry(line, line, is_user=is_user)
 
     @classmethod
     def from_file(cls, path: Path | str | None = None) -> Vocabulary:
         vocab = cls(_DEFAULT_BUILTIN_VOCAB)
-        vocab._merge_file(DEFAULT_VOCAB_PATH)
+        vocab._merge_file(DEFAULT_VOCAB_PATH, is_user=False)
         if path is not None:
-            vocab._merge_file(Path(path))
+            vocab._merge_file(Path(path), is_user=True)
         return vocab
+
+    def prioritized_terms(self) -> list[str]:
+        """Return deduplicated canonical terms with user-defined entries first."""
+        ordered: list[str] = []
+        seen: set[str] = set()
+        for term in self.user_terms:
+            if term not in seen:
+                seen.add(term)
+                ordered.append(term)
+        for term in self.canonical_map.values():
+            if term not in seen:
+                seen.add(term)
+                ordered.append(term)
+        return ordered
 
     def is_vocab_term(self, text: str) -> bool:
         low = text.strip().lower()

@@ -89,11 +89,11 @@ _DETECTORS: Final[list[tuple[str, re.Pattern[str]]]] = [
             re.IGNORECASE,
         ),
     ),
-    # 8. CLI flags (e.g., --force, --max-tokens=100, -b, -rf)
+    # 8. CLI flags (e.g., --force, --max-tokens=100, --format="json", -b, -rf)
     (
         "cli_flag",
         re.compile(
-            r"(?:(?<=^)|(?<=[\s(\[]))(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=[^\s,\)]+)?|-[A-Za-z0-9]{1,3})\b"
+            r"""(?:(?<=^)|(?<=[\s(\[]))(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,\)]+))?|-[A-Za-z0-9]{1,3}\b)"""
         ),
     ),
     # 9. Semantic versions & hex literals (e.g., v1.2.3, 3.11.4-rc1, 0xDEADBEEF)
@@ -143,8 +143,10 @@ class MaskState:
         return f"{OPEN_BRACKET}{idx}{CLOSE_BRACKET}"
 
 
-def _contains_placeholder(segment: str) -> bool:
-    return OPEN_BRACKET in segment or CLOSE_BRACKET in segment
+def _contains_active_placeholder(segment: str, span_count: int) -> bool:
+    if OPEN_BRACKET not in segment:
+        return False
+    return any(0 <= int(m) < span_count for m in PLACEHOLDER_RE.findall(segment))
 
 
 def mask(
@@ -162,10 +164,15 @@ def mask(
 
     skip_lower = {s.lower() for s in skip_identifiers} if skip_identifiers else set()
 
+    # Escape any literal user-supplied `⟦n⟧` sequences on initial mask pass so they can never
+    # collide with our synthetic placeholder indices or trigger IndexError in chunking/verify().
+    if existing_spans is None and PLACEHOLDER_RE.search(state.text):
+        state.text = PLACEHOLDER_RE.sub(lambda m: state.add_span(m.group(0)), state.text)
+
     for kind, pattern in _DETECTORS:
         def _replacer(match: re.Match[str], _kind: str = kind) -> str:
             token = match.group(0)
-            if _contains_placeholder(token):
+            if _contains_active_placeholder(token, len(state.spans)):
                 return token
             low = token.lower()
             if _kind == "unix_path" and (low in SLASH_EXCLUSIONS or low in skip_lower):

@@ -76,6 +76,7 @@ class HotkeyManager:
         self.on_warning = on_warning
 
         self._paused = False
+        self._desired_running = False
         self._stop_event = threading.Event()
         self._loop_ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -88,7 +89,16 @@ class HotkeyManager:
         return self._paused
 
     def set_paused(self, paused: bool) -> None:
-        self._paused = paused
+        with self._lock:
+            if self._paused == paused:
+                return
+            self._paused = paused
+            should_start = self._desired_running and not paused
+        if paused:
+            # Unregister OS hotkeys so foreground applications receive the keystrokes while paused
+            self._stop_listener_only()
+        elif should_start:
+            self._start_listener()
         logger.info("Global hotkeys %s.", "paused" if paused else "resumed")
 
     def _action_table(self) -> list[tuple[int, str, str | None, str]]:
@@ -110,8 +120,10 @@ class HotkeyManager:
         except Exception as exc:
             logger.error("Error in hotkey trigger callback: %s", exc)
 
-    def start(self) -> None:
+    def _start_listener(self) -> None:
         with self._lock:
+            if self._paused:
+                return
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
@@ -124,7 +136,7 @@ class HotkeyManager:
             )
             self._thread.start()
 
-    def stop(self) -> None:
+    def _stop_listener_only(self) -> None:
         self._stop_event.set()
         if IS_WINDOWS:
             # Wait briefly for message queue initialization so PostThreadMessageW never races startup
@@ -153,11 +165,24 @@ class HotkeyManager:
             self._thread = None
             self._thread_id = None
 
+    def start(self) -> None:
+        with self._lock:
+            self._desired_running = True
+        self._start_listener()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._desired_running = False
+        self._stop_listener_only()
+
     def reload(self, new_cfg: HotkeysConfig) -> None:
         """Re-register shortcuts when `config.yaml` is hot-reloaded."""
-        self.stop()
+        self._stop_listener_only()
         self.hotkeys_cfg = new_cfg
-        self.start()
+        with self._lock:
+            should_start = self._desired_running and not self._paused
+        if should_start:
+            self._start_listener()
 
     def _run_loop(self) -> None:
         if not IS_WINDOWS:

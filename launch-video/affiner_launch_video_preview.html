@@ -492,9 +492,14 @@
     playBtn.textContent = playing ? "Pause" : (curT >= DURATION ? "Replay" : "Play");
   };
 
+  const syncAudioCursor = (t) => {
+    lastBeat = Math.floor((t - 5.4 - 1e-6) / BEAT);
+    fired = new Set(cues.filter(([c]) => c < t - 1e-6).map(([c]) => c));
+  };
+
   function stepAudio(pT, t) {
     for (const [ct, fn] of cues) {
-      if (t >= ct && pT < ct && !fired.has(ct)) {
+      if (t >= ct && pT <= ct && !fired.has(ct)) {
         fired.add(ct);
         fn();
       }
@@ -543,12 +548,13 @@
     ensureAudio();
     if (from !== null) {
       curT = from;
-      lastBeat = Math.floor((curT - 5.4) / BEAT);
-      fired = new Set(cues.filter(([c]) => c < curT).map(([c]) => c));
+      syncAudioCursor(curT);
     } else if (curT >= DURATION - 0.05) {
       curT = 0;
       lastBeat = -1;
       fired.clear();
+    } else {
+      syncAudioCursor(curT);
     }
     playing = true;
     playOv.style.display = "none";
@@ -556,6 +562,8 @@
     syncUI();
     rafId = requestAnimationFrame(tick);
   }
+
+  syncAudioCursor(curT);
 
   playOv.addEventListener("click", () => start(0));
   playBtn.addEventListener("click", () => {
@@ -576,8 +584,7 @@
   scrub.addEventListener("input", () => {
     clearScheduledAudio();
     curT = parseFloat(scrub.value);
-    lastBeat = Math.floor((curT - 5.4) / BEAT);
-    fired = new Set(cues.filter(([c]) => c < curT).map(([c]) => c));
+    syncAudioCursor(curT);
     playOv.style.display = "none";
     renderFrameAt(curT);
     syncUI();

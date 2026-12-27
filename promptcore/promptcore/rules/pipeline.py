@@ -166,12 +166,14 @@ class RulePipeline:
                     working,
                     vocab=self.vocab,
                     sentence_punctuation=effective_punct,
+                    spans=spans,
                 )
         else:
             working = apply_capitalization_and_punctuation(
                 working,
                 vocab=self.vocab,
                 sentence_punctuation=effective_punct,
+                spans=spans,
             )
 
         # Verify placeholder survival and fall back to last verified masked text if corrupted

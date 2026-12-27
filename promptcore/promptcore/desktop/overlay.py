@@ -197,7 +197,9 @@ class StatusOverlay:
 
     def update_level(self, level: float) -> None:
         """Update the live microphone level meter in the recording pill."""
-        if not self.enabled:
+        if not self.enabled or (self._ready.is_set() and not self._tk_available):
+            return
+        if self._cmd_queue.qsize() >= 64:
             return
         self._cmd_queue.put(_OverlayCommand(kind="update_level", level=level))
 
@@ -228,13 +230,13 @@ class StatusOverlay:
         )
 
     def hide(self) -> None:
-        if not self.enabled:
+        if self._ready.is_set() and not self._tk_available:
             return
         self._cmd_queue.put(_OverlayCommand(kind="hide"))
 
     def hide_progress(self) -> None:
         """Hide recording/progress pills without cancelling active status or error toasts."""
-        if not self.enabled:
+        if self._ready.is_set() and not self._tk_available:
             return
         self._cmd_queue.put(_OverlayCommand(kind="hide_progress"))
 
@@ -357,10 +359,12 @@ class StatusOverlay:
 
             def _poll_queue() -> None:
                 nonlocal pending_after_id, recording_base_text, is_showing_recording, is_showing_toast
+                quitting = False
                 try:
                     while True:
                         cmd = self._cmd_queue.get_nowait()
                         if cmd.kind == "quit":
+                            quitting = True
                             root.destroy()
                             return
                         if cmd.kind == "hide":
@@ -409,7 +413,12 @@ class StatusOverlay:
                                 logger.warning("UI thread callback failed: %s", cb_exc)
                 except queue.Empty:
                     pass
-                root.after(25, _poll_queue)
+                except Exception as poll_exc:
+                    logger.warning("Overlay poll error recovered: %s", poll_exc)
+                finally:
+                    if not quitting:
+                        with contextlib.suppress(Exception):
+                            root.after(25, _poll_queue)
 
             self._tk_available = True
             self._ready.set()

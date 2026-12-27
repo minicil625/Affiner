@@ -33,7 +33,6 @@ from promptcore.config import CoreSettings
 from promptcore.llm.base import EarlyAbortCheck, LLMResult
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
 from promptcore.llm.rate_limiter import RateLimiter
-from promptcore.masking import verify
 from promptcore.prompt_engine import PromptEngine, is_answering_prefix
 from promptcore.prompts.schemas import StructuredPrompt, extract_json_object
 
@@ -369,7 +368,7 @@ def run_evaluation_suite(
             if res1.path == "fast":
                 fast_path_hits += 1
 
-        if verify(pipe_preview.masked_text, pipe_preview.spans):
+        if all(span in res1.output for span in pipe_preview.spans):
             placeholder_ok_count += 1
 
         if is_answering_prefix(res1.output):

@@ -25,6 +25,8 @@ CF_UNICODETEXT: Final[int] = 13
 CF_HDROP: Final[int] = 15
 CF_DIBV5: Final[int] = 17
 
+MAX_CLIPBOARD_BACKUP_BYTES: Final[int] = 16 * 1024 * 1024  # 16 MB safety cap
+
 # Clipboard formats that cannot or should not be raw-copied via GetClipboardData/SetClipboardData bytes.
 # Note: CF_BITMAP (2) is preserved indirectly via Windows' synthesized CF_DIB (8) format, and
 # CF_HDROP (15) is serialized/restored explicitly as a Win32 DROPFILES UTF-16LE buffer.
@@ -34,8 +36,39 @@ _SKIP_RAW_FORMATS: Final[frozenset[int]] = frozenset(
         3,          # CF_METAFILEPICT (handle)
         9,          # CF_PALETTE (GDI handle)
         14,         # CF_ENHMETAFILE (handle)
+        0x0080,     # CF_OWNERDISPLAY
     }
 )
+
+
+def _is_skippable_clipboard_format(fmt: int) -> bool:
+    """Return True for GDI/DSP/private/owner-display handle formats unsafe to raw-copy."""
+    if fmt in _SKIP_RAW_FORMATS:
+        return True
+    # CF_DSPTEXT..CF_DSPENHMETAFILE (0x0081..0x008E), CF_PRIVATE* (0x0200..0x02FF), CF_GDIOBJ* (0x0300..0x03FF)
+    return (0x0081 <= fmt <= 0x008E) or (0x0200 <= fmt <= 0x03FF)
+
+
+_PRIVACY_CLIPBOARD_FORMATS: Final[tuple[tuple[str, bytes], ...]] = (
+    ("ExcludeClipboardContentFromMonitorProcessing", b"\x01\x00\x00\x00"),
+    ("CanIncludeInClipboardHistory", b"\x00\x00\x00\x00"),
+    ("CanUploadToCloudClipboard", b"\x00\x00\x00\x00"),
+)
+
+
+def _mark_clipboard_private() -> None:
+    """
+    Tag the currently open Windows clipboard so transient refine/paste/restore payloads are
+    excluded from Win+V Clipboard History and Microsoft Cloud Clipboard Sync.
+    Caller must already hold `OpenClipboard()`.
+    """
+    if not IS_WINDOWS:
+        return
+    for fmt_name, payload in _PRIVACY_CLIPBOARD_FORMATS:
+        with contextlib.suppress(Exception):
+            fmt_id = win32clipboard.RegisterClipboardFormat(fmt_name)
+            if fmt_id:
+                win32clipboard.SetClipboardData(fmt_id, payload)
 
 if IS_WINDOWS:
     import win32clipboard
@@ -308,11 +341,24 @@ def backup_clipboard(mode: str = "all") -> ClipboardBackup:
         if mode == "text_only":
             if win32clipboard.IsClipboardFormatAvailable(CF_UNICODETEXT):
                 with contextlib.suppress(Exception):
-                    backup.formats[CF_UNICODETEXT] = win32clipboard.GetClipboardData(CF_UNICODETEXT)
+                    text_data = win32clipboard.GetClipboardData(CF_UNICODETEXT)
+                    if (
+                        isinstance(text_data, str)
+                        and len(text_data.encode("utf-16-le")) <= MAX_CLIPBOARD_BACKUP_BYTES
+                    ):
+                        backup.formats[CF_UNICODETEXT] = text_data
             return backup
+
+        privacy_fmt_ids: set[int] = set()
+        for fmt_name, _ in _PRIVACY_CLIPBOARD_FORMATS:
+            with contextlib.suppress(Exception):
+                fid = win32clipboard.RegisterClipboardFormat(fmt_name)
+                if fid:
+                    privacy_fmt_ids.add(int(fid))
 
         fmt = 0
         saw_bitmap = False
+        total_bytes = 0
         while True:
             fmt = win32clipboard.EnumClipboardFormats(fmt)
             if fmt == 0:
@@ -320,15 +366,29 @@ def backup_clipboard(mode: str = "all") -> ClipboardBackup:
             if fmt == CF_BITMAP:
                 saw_bitmap = True
                 continue
-            if fmt in _SKIP_RAW_FORMATS:
+            if _is_skippable_clipboard_format(fmt) or fmt in privacy_fmt_ids:
                 continue
             try:
                 data = win32clipboard.GetClipboardData(fmt)
+                payload: str | bytes | None = None
                 if fmt == CF_HDROP and isinstance(data, (tuple, list)):
                     if data:
-                        backup.formats[CF_HDROP] = build_hdrop_bytes(data)
+                        payload = build_hdrop_bytes(data)
                 elif isinstance(data, (str, bytes)):
-                    backup.formats[fmt] = data
+                    payload = data
+
+                if payload is not None:
+                    item_size = len(payload.encode("utf-16-le")) if isinstance(payload, str) else len(payload)
+                    if total_bytes + item_size > MAX_CLIPBOARD_BACKUP_BYTES:
+                        logger.debug(
+                            "Skipping clipboard format %s (%d bytes) to stay within %d-byte backup cap.",
+                            fmt,
+                            item_size,
+                            MAX_CLIPBOARD_BACKUP_BYTES,
+                        )
+                        continue
+                    backup.formats[fmt] = payload
+                    total_bytes += item_size
             except Exception as exc:
                 logger.debug("Skipping unreadable clipboard format %s: %s", fmt, exc)
                 continue
@@ -339,7 +399,13 @@ def backup_clipboard(mode: str = "all") -> ClipboardBackup:
             with contextlib.suppress(Exception):
                 dib_data = win32clipboard.GetClipboardData(CF_DIB)
                 if isinstance(dib_data, bytes) and dib_data:
-                    backup.formats[CF_DIB] = dib_data
+                    if total_bytes + len(dib_data) <= MAX_CLIPBOARD_BACKUP_BYTES:
+                        backup.formats[CF_DIB] = dib_data
+                    else:
+                        logger.debug(
+                            "Skipping synthesized CF_DIB (%d bytes) due to backup cap.",
+                            len(dib_data),
+                        )
     finally:
         with contextlib.suppress(Exception):
             win32clipboard.CloseClipboard()
@@ -352,6 +418,8 @@ def restore_clipboard(backup: ClipboardBackup) -> bool:
     Restore backed-up clipboard formats.
     Skips restore if backup itself failed (`backup.backup_ok` is False) so we never wipe
     the user's clipboard with `EmptyClipboard()`, or if the user copied new data since paste.
+    Re-verifies the clipboard sequence number after acquiring `OpenClipboard()` to prevent
+    a TOCTOU race with concurrent user copies.
     """
     if not backup.backup_ok:
         logger.debug("Skipping clipboard restore because initial clipboard backup failed.")
@@ -374,6 +442,17 @@ def restore_clipboard(backup: ClipboardBackup) -> bool:
         return False
 
     try:
+        # Re-check sequence number while holding the clipboard lock to prevent TOCTOU wipes.
+        if backup.seq_after_paste is not None:
+            if get_clipboard_sequence_number() != backup.seq_after_paste:
+                logger.debug("Skipping clipboard restore after OpenClipboard: sequence changed.")
+                return False
+        elif (
+            backup.seq_at_backup is not None
+            and get_clipboard_sequence_number() == backup.seq_at_backup
+        ):
+            return True
+
         win32clipboard.EmptyClipboard()
         for fmt, data in backup.formats.items():
             try:
@@ -385,6 +464,7 @@ def restore_clipboard(backup: ClipboardBackup) -> bool:
                     win32clipboard.SetClipboardData(fmt, data)
             except Exception as exc:
                 logger.debug("Could not restore clipboard format %s: %s", fmt, exc)
+        _mark_clipboard_private()
         return True
     finally:
         with contextlib.suppress(Exception):
@@ -410,7 +490,10 @@ def read_clipboard_unicode_text() -> str:
 
 
 def write_clipboard_unicode_text(text: str) -> bool:
-    """Write `CF_UNICODETEXT` to the clipboard, normalizing `\\n` to `\\r\\n` on Windows."""
+    """
+    Write `CF_UNICODETEXT` to the clipboard, normalizing `\\n` to `\\r\\n` on Windows,
+    and tag the entry to stay out of Windows Clipboard History and Cloud Clipboard Sync.
+    """
     if not IS_WINDOWS:
         return True
     win_text = text.replace("\r\n", "\n").replace("\n", "\r\n")
@@ -419,6 +502,7 @@ def write_clipboard_unicode_text(text: str) -> bool:
     try:
         win32clipboard.EmptyClipboard()
         win32clipboard.SetClipboardData(CF_UNICODETEXT, win_text)
+        _mark_clipboard_private()
         return True
     except Exception as exc:
         logger.error("Failed to write CF_UNICODETEXT to clipboard: %s", exc)

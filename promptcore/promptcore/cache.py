@@ -18,7 +18,7 @@ class PromptCache:
 
     def __init__(self, capacity: int = DEFAULT_CACHE_CAPACITY) -> None:
         self.capacity = max(1, capacity)
-        self._store: OrderedDict[tuple[str, str, str], tuple[str, str, str]] = OrderedDict()
+        self._store: OrderedDict[tuple[str, str, str, str], tuple[str, str, str]] = OrderedDict()
         self._lock = threading.Lock()
 
     @staticmethod
@@ -33,9 +33,10 @@ class PromptCache:
         text: str,
         provider: str = "*",
         model: str = "*",
+        settings_key: str = "",
     ) -> str | None:
         digest = self._hash_text(text)
-        key = (mode, input_type, digest)
+        key = (mode, input_type, settings_key, digest)
         with self._lock:
             entry = self._store.get(key)
             if entry is None:
@@ -57,9 +58,10 @@ class PromptCache:
         output: str,
         provider: str = "*",
         model: str = "*",
+        settings_key: str = "",
     ) -> None:
         digest = self._hash_text(text)
-        key = (mode, input_type, digest)
+        key = (mode, input_type, settings_key, digest)
         with self._lock:
             self._store[key] = (output, provider, model)
             self._store.move_to_end(key)

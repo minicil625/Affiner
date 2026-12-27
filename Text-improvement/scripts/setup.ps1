@@ -4,7 +4,7 @@
 .DESCRIPTION
     1. Verifies `uv` is installed.
     2. Runs `uv sync --all-extras` to create the virtual environment and link `../promptcore`.
-    3. Downloads the MIT-licensed SymSpell frequency dictionary (`frequency_dictionary_en_82_765.txt`) into `data/`.
+    3. Verifies the MIT-licensed SymSpell frequency dictionary bundled with `symspellpy`.
     4. Runs an interactive wizard to save free-tier API keys into Windows Credential Manager under service `PromptCore`.
 #>
 
@@ -33,21 +33,13 @@ if (-not (Get-Command "uv" -ErrorAction SilentlyContinue)) {
 Write-Host "`n[1/3] Syncing Python workspace & editable '../promptcore' package..." -ForegroundColor Green
 uv sync --all-extras
 
-# 2. Download SymSpell frequency dictionary if missing
-$DataDir = Join-Path $ProjectRoot "data"
-if (-not (Test-Path $DataDir)) {
-    New-Item -ItemType Directory -Path $DataDir | Out-Null
-}
-
-$DictPath = Join-Path $DataDir "frequency_dictionary_en_82_765.txt"
-$DictUrl = "https://raw.githubusercontent.com/mammothb/symspellpy/master/symspellpy/frequency_dictionary_en_82_765.txt"
-
-if (-not (Test-Path $DictPath)) {
-    Write-Host "`n[2/3] Downloading SymSpell English frequency dictionary (MIT)..." -ForegroundColor Green
-    Invoke-WebRequest -Uri $DictUrl -OutFile $DictPath -UseBasicParsing
-    Write-Host "      Saved to $DictPath" -ForegroundColor Gray
+# 2. Verify bundled SymSpell frequency dictionary (shipped inside symspellpy wheel)
+Write-Host "`n[2/3] Verifying bundled SymSpell English frequency dictionary..." -ForegroundColor Green
+$DictCheck = uv run python -c "import importlib.resources as r; p = r.files('symspellpy') / 'frequency_dictionary_en_82_765.txt'; print('OK' if p.is_file() else 'MISSING')" 2>$null
+if ($DictCheck -eq "OK") {
+    Write-Host "      Bundled symspellpy dictionary verified." -ForegroundColor Gray
 } else {
-    Write-Host "`n[2/3] SymSpell frequency dictionary already present." -ForegroundColor Green
+    Write-Host "[!] Bundled symspellpy dictionary not found; TypoEngine will fall back to built-in seed vocabulary." -ForegroundColor Yellow
 }
 
 # 3. Interactive Keyring Wizard (Service: PromptCore)

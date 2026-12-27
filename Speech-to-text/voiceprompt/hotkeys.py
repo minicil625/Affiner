@@ -34,6 +34,7 @@ from promptcore.desktop.win32_keys import (
     VK_RSHIFT,
     VK_RWIN,
     VK_SHIFT,
+    VK_UNASSIGNED_MASK,
     WM_HOTKEY,
     WM_QUIT,
     is_key_pressed,
@@ -310,67 +311,83 @@ class VoiceHotkeyManager:
 
             from pynput import keyboard
 
-            pressed_names: set[str] = set()
-
-            def _key_id(k: Any) -> str:
-                name = getattr(k, "name", None)
-                if name:
-                    return str(name).lower()
-                ch = getattr(k, "char", None)
-                if ch:
-                    return str(ch).lower()
-                vk = getattr(k, "vk", None)
-                return f"vk_{vk}" if vk is not None else str(k).lower()
-
-            def _reconcile_win32_modifiers() -> None:
-                """Drop stale modifier entries if OS dropped key-up (e.g. UAC / Win+L / elevated app)."""
-                if not IS_WINDOWS:
-                    return
-                if not (is_key_pressed(VK_CONTROL) or is_key_pressed(VK_LCONTROL) or is_key_pressed(VK_RCONTROL)):
-                    pressed_names.difference_update(("ctrl", "ctrl_l", "ctrl_r"))
-                elif not is_key_pressed(VK_RCONTROL):
-                    pressed_names.discard("ctrl_r")
-                if not (is_key_pressed(VK_LWIN) or is_key_pressed(VK_RWIN)):
-                    pressed_names.difference_update(("cmd", "cmd_l", "cmd_r"))
-                if not self._is_shift_held():
-                    pressed_names.difference_update(("shift", "shift_l", "shift_r"))
-
-            def _evaluate_kb_ptt(new_key_id: str | None, is_down: bool) -> None:
-                _reconcile_win32_modifiers()
-                has_ctrl = any(k in pressed_names for k in ("ctrl", "ctrl_l", "ctrl_r"))
-                has_rctrl = "ctrl_r" in pressed_names
-                has_win = any(k in pressed_names for k in ("cmd", "cmd_l", "cmd_r"))
-                has_shift = any(k in pressed_names for k in ("shift", "shift_l", "shift_r"))
-
-                allowed_keys = {"ctrl", "ctrl_l", "ctrl_r", "cmd", "cmd_l", "cmd_r", "shift", "shift_l", "shift_r"}
-                extra_pressed = is_down and (new_key_id is not None) and (new_key_id not in allowed_keys)
-
-                if ptt_mode in ("right_ctrl", "rctrl"):
-                    combo_now = has_rctrl
-                else:
-                    combo_now = has_ctrl and has_win
-
-                self.handle_ptt_combo_state(
-                    combo_active=combo_now,
-                    extra_key_pressed=extra_pressed,
-                    shift_held=has_shift,
-                )
-
-            def _on_press(k: Any) -> None:
-                kid = _key_id(k)
-                pressed_names.add(kid)
-                _evaluate_kb_ptt(kid, is_down=True)
-
-            def _on_release(k: Any) -> None:
-                kid = _key_id(k)
-                pressed_names.discard(kid)
-                _evaluate_kb_ptt(kid, is_down=False)
-
+            _on_press, _on_release = self._make_kb_ptt_handlers(ptt_mode)
             self._ptt_kb_listener = keyboard.Listener(on_press=_on_press, on_release=_on_release)
             self._ptt_kb_listener.daemon = True
             self._ptt_kb_listener.start()
         except Exception as exc:
             logger.warning("Failed to start Push-to-Talk listener (%s): %s", ptt_mode, exc)
+
+    def _make_kb_ptt_handlers(self, ptt_mode: str) -> tuple[Callable[[Any], None], Callable[[Any], None]]:
+        """Build `(on_press, on_release)` callbacks for `pynput.keyboard.Listener`."""
+        pressed_names: set[str] = set()
+        mask_key_id = f"vk_{VK_UNASSIGNED_MASK}"
+        allowed_keys = {
+            "ctrl", "ctrl_l", "ctrl_r",
+            "cmd", "cmd_l", "cmd_r",
+            "shift", "shift_l", "shift_r",
+            mask_key_id,
+        }
+
+        def _key_id(k: Any) -> str:
+            name = getattr(k, "name", None)
+            if name:
+                return str(name).lower()
+            ch = getattr(k, "char", None)
+            if ch:
+                return str(ch).lower()
+            vk = getattr(k, "vk", None)
+            return f"vk_{vk}" if vk is not None else str(k).lower()
+
+        def _reconcile_win32_modifiers() -> None:
+            """Drop stale modifier entries if OS dropped key-up (e.g. UAC / Win+L / elevated app)."""
+            if not IS_WINDOWS:
+                return
+            if not (is_key_pressed(VK_CONTROL) or is_key_pressed(VK_LCONTROL) or is_key_pressed(VK_RCONTROL)):
+                pressed_names.difference_update(("ctrl", "ctrl_l", "ctrl_r"))
+            elif not is_key_pressed(VK_RCONTROL):
+                pressed_names.discard("ctrl_r")
+            if not (is_key_pressed(VK_LWIN) or is_key_pressed(VK_RWIN)):
+                pressed_names.difference_update(("cmd", "cmd_l", "cmd_r"))
+            if not self._is_shift_held():
+                pressed_names.difference_update(("shift", "shift_l", "shift_r"))
+
+        def _evaluate_kb_ptt(new_key_id: str | None, is_down: bool) -> None:
+            _reconcile_win32_modifiers()
+            has_ctrl = any(k in pressed_names for k in ("ctrl", "ctrl_l", "ctrl_r"))
+            has_rctrl = "ctrl_r" in pressed_names
+            has_win = any(k in pressed_names for k in ("cmd", "cmd_l", "cmd_r"))
+            has_shift = any(k in pressed_names for k in ("shift", "shift_l", "shift_r"))
+
+            extra_pressed = is_down and (new_key_id is not None) and (new_key_id not in allowed_keys)
+
+            if ptt_mode in ("right_ctrl", "rctrl"):
+                combo_now = has_rctrl
+            else:
+                combo_now = has_ctrl and has_win
+
+            self.handle_ptt_combo_state(
+                combo_active=combo_now,
+                extra_key_pressed=extra_pressed,
+                shift_held=has_shift,
+            )
+
+        def _on_press(k: Any) -> None:
+            # Ignore our own synthetic Start-menu mask key (0xE8) injected via SendInput
+            if getattr(k, "vk", None) == VK_UNASSIGNED_MASK:
+                return
+            kid = _key_id(k)
+            pressed_names.add(kid)
+            _evaluate_kb_ptt(kid, is_down=True)
+
+        def _on_release(k: Any) -> None:
+            if getattr(k, "vk", None) == VK_UNASSIGNED_MASK:
+                return
+            kid = _key_id(k)
+            pressed_names.discard(kid)
+            _evaluate_kb_ptt(kid, is_down=False)
+
+        return _on_press, _on_release
 
     def _run_loop(self) -> None:
         if not IS_WINDOWS:

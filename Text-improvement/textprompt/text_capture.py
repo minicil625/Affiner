@@ -47,6 +47,7 @@ class CaptureResult:
     original_length: int = 0
     empty: bool = False
     capture_ms: float = 0.0
+    had_trailing_newline: bool = False
 
 
 def capture_selection(settings: AppSettings) -> CaptureResult:
@@ -55,23 +56,12 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
     poll `GetClipboardSequenceNumber()` every 5 ms up to `copy_timeout_ms`, and read text.
     """
     t0 = time.perf_counter()
-    pending_backup = cancel_pending_clipboard_restore()
     hwnd, proc_name, requires_admin = get_foreground_window_info()
     local_only = settings.is_app_excluded(proc_name)
 
-    if (
-        pending_backup is not None
-        and pending_backup.backup_ok
-        and pending_backup.seq_after_paste is not None
-        and get_clipboard_sequence_number() == pending_backup.seq_after_paste
-        and not (settings.capture.backup_formats == "all" and pending_backup.text_only)
-    ):
-        pending_backup.seq_after_paste = None
-        backup = pending_backup
-    else:
-        backup = backup_clipboard(mode=settings.capture.backup_formats)
-
     if requires_admin:
+        # Abort before cancelling any pending clipboard restore timer from a prior trigger
+        backup = backup_clipboard(mode=settings.capture.backup_formats)
         elapsed = (time.perf_counter() - t0) * 1000.0
         return CaptureResult(
             text="",
@@ -83,6 +73,19 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
             empty=True,
             capture_ms=elapsed,
         )
+
+    pending_backup = cancel_pending_clipboard_restore()
+    if (
+        pending_backup is not None
+        and pending_backup.backup_ok
+        and pending_backup.seq_after_paste is not None
+        and get_clipboard_sequence_number() == pending_backup.seq_after_paste
+        and not (settings.capture.backup_formats == "all" and pending_backup.text_only)
+    ):
+        pending_backup.seq_after_paste = None
+        backup = pending_backup
+    else:
+        backup = backup_clipboard(mode=settings.capture.backup_formats)
 
     seq0 = get_clipboard_sequence_number()
     release_modifiers(
@@ -134,8 +137,11 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
             capture_ms=elapsed,
         )
 
-    # Normalize Windows \r\n line endings to \n internally
-    normalized = raw_text.replace("\r\n", "\n").rstrip("\r\n")
+    # Normalize Windows \r\n line endings to \n internally while remembering a trailing
+    # line-break from full-line selections so pasting doesn't merge the following line.
+    normalized_raw = raw_text.replace("\r\n", "\n")
+    had_trailing_newline = normalized_raw.endswith("\n")
+    normalized = normalized_raw[:-1] if had_trailing_newline else normalized_raw
     original_length = len(normalized)
     truncated = False
     if len(normalized) > settings.capture.max_chars:
@@ -153,6 +159,7 @@ def capture_selection(settings: AppSettings) -> CaptureResult:
         original_length=original_length,
         empty=False,
         capture_ms=elapsed,
+        had_trailing_newline=had_trailing_newline,
     )
 
 

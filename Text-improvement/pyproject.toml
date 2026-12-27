@@ -2,7 +2,7 @@
 name = "textprompt"
 version = "1.1.0"
 description = "TextPrompt AI (Cloud Free-Tier Edition) — Fast selection capture, deterministic rules, and free-tier LLM refinement"
-readme = "PRD.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "promptcore",

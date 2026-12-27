@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import logging
 import os
+import sys
 import threading
 import wave
 from pathlib import Path
@@ -34,6 +35,15 @@ def _default_silero_onnx_paths() -> list[Path]:
     env_path = os.environ.get("SILERO_VAD_ONNX_PATH")
     if env_path:
         paths.append(Path(env_path))
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass)
+        paths.append(mp / "silero_vad.onnx")
+        paths.append(mp / "models" / "silero_vad.onnx")
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        paths.append(exe_dir / "silero_vad.onnx")
+        paths.append(exe_dir / "models" / "silero_vad.onnx")
     here = Path(__file__).resolve().parent
     paths.append(here / "assets" / "silero_vad.onnx")
     paths.append(here.parent / "models" / "silero_vad.onnx")
@@ -353,6 +363,128 @@ class VADProcessor:
                         split_frame = idx - (pause_run // 2)
                         split_sample = min(arr.size, split_frame * FRAME_SAMPLES)
                         return split_sample
+        return None
+
+
+class IncrementalVADTracker:
+    """
+    Per-session stateful incremental VAD scanner that evaluates only newly arrived
+    512-sample frames on each poll (`O(1)` per poll instead of `O(N^2)` over a long utterance).
+    Preserves Silero ONNX RNN hidden state across polls until `reset()` is called after a split.
+    """
+
+    def __init__(self, vad: VADProcessor, sample_rate: int = SAMPLE_RATE) -> None:
+        self._vad = vad
+        self._sample_rate = sample_rate
+        self._processed_frames: int = 0
+        self._probs: list[float] = []
+        self._v5_state: np.ndarray | None = None
+        self._v5_context: np.ndarray | None = None
+        self._v4_h: np.ndarray | None = None
+        self._v4_c: np.ndarray | None = None
+
+    def reset(self) -> None:
+        self._processed_frames = 0
+        self._probs.clear()
+        self._v5_state = None
+        self._v5_context = None
+        self._v4_h = None
+        self._v4_c = None
+
+    def _eval_new_frames(self, frames: np.ndarray) -> list[float]:
+        n_frames = frames.shape[0]
+        if n_frames == 0:
+            return []
+
+        session = self._vad._get_ort_session()
+        if session is not None and self._sample_rate == SAMPLE_RATE:
+            try:
+                sr_arr = np.array(self._sample_rate, dtype=np.int64)
+                probs: list[float] = []
+                if "state" in self._vad._ort_input_names:
+                    if self._v5_state is None or self._v5_context is None:
+                        self._v5_state = np.zeros((2, 1, 128), dtype=np.float32)
+                        self._v5_context = np.zeros((1, SILERO_CONTEXT_SAMPLES), dtype=np.float32)
+                    state = self._v5_state
+                    context = self._v5_context
+                    for i in range(n_frames):
+                        chunk = frames[i].reshape(1, FRAME_SAMPLES)
+                        inp = np.concatenate([context, chunk], axis=1).astype(np.float32, copy=False)
+                        out, state = session.run(None, {"input": inp, "state": state, "sr": sr_arr})
+                        context = chunk[:, -SILERO_CONTEXT_SAMPLES:]
+                        probs.append(float(np.asarray(out).reshape(-1)[0]))
+                    self._v5_state = state
+                    self._v5_context = context
+                    return probs
+
+                if self._v4_h is None or self._v4_c is None:
+                    self._v4_h = np.zeros((2, 1, 64), dtype=np.float32)
+                    self._v4_c = np.zeros((2, 1, 64), dtype=np.float32)
+                h = self._v4_h
+                c = self._v4_c
+                for i in range(n_frames):
+                    chunk = frames[i].reshape(1, FRAME_SAMPLES).astype(np.float32, copy=False)
+                    out, h, c = session.run(None, {"input": chunk, "sr": sr_arr, "h": h, "c": c})
+                    probs.append(float(np.asarray(out).reshape(-1)[0]))
+                self._v4_h = h
+                self._v4_c = c
+                return probs
+            except Exception as exc:
+                logger.debug("Incremental Silero ONNX fallback to energy VAD: %s", exc)
+                self._vad._silero_failed = True
+
+        rms_per_frame = np.sqrt(np.mean(np.square(frames), axis=1) + 1e-12)
+        probs = []
+        for i in range(n_frames):
+            rms = float(rms_per_frame[i])
+            if rms < self._vad.energy_threshold:
+                probs.append(min(0.35, (rms / max(1e-6, self._vad.energy_threshold)) * 0.35))
+            else:
+                ratio = min(1.0, rms / (self._vad.energy_threshold * 3.0))
+                probs.append(0.50 + 0.50 * ratio)
+        return probs
+
+    def find_split(
+        self,
+        audio: np.ndarray,
+        *,
+        min_speech_s: float = 15.0,
+        min_pause_ms: int = 500,
+    ) -> int | None:
+        arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+        total_complete_frames = arr.size // FRAME_SAMPLES
+        if total_complete_frames < self._processed_frames:
+            # Buffer shrunk unexpectedly (e.g. external pop/reset); resync from scratch.
+            self.reset()
+
+        if total_complete_frames > self._processed_frames:
+            start_sample = self._processed_frames * FRAME_SAMPLES
+            end_sample = total_complete_frames * FRAME_SAMPLES
+            new_frames = arr[start_sample:end_sample].reshape(-1, FRAME_SAMPLES)
+            self._probs.extend(self._eval_new_frames(new_frames))
+            self._processed_frames = total_complete_frames
+
+        min_total_samples = int(min_speech_s * self._sample_rate)
+        if arr.size < min_total_samples:
+            return None
+
+        frame_ms = (FRAME_SAMPLES / max(1, self._sample_rate)) * 1000.0
+        min_speech_frames = max(1, round((min_speech_s * 1000.0) / frame_ms))
+        min_pause_frames = max(2, round(min_pause_ms / frame_ms))
+        threshold = self._vad.threshold
+
+        cumulative_speech = 0
+        pause_run = 0
+        for idx, prob in enumerate(self._probs):
+            if prob >= threshold:
+                cumulative_speech += 1
+                pause_run = 0
+            else:
+                if cumulative_speech >= min_speech_frames:
+                    pause_run += 1
+                    if pause_run >= min_pause_frames:
+                        split_frame = idx - (pause_run // 2)
+                        return min(arr.size, split_frame * FRAME_SAMPLES)
         return None
 
 

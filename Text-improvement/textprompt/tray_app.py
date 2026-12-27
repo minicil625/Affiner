@@ -145,7 +145,7 @@ class TrayApp:
         )
 
         self._icon: Any = None
-        self._state: TrayState = "idle"
+        self._state: TrayState = self.get_idle_state()
         self._state_lock = threading.Lock()
         self._flash_timer: threading.Timer | None = None
         self._thread: threading.Thread | None = None
@@ -158,7 +158,10 @@ class TrayApp:
             self._state = state
             icon = self._icon
             if flash_back_ms is not None:
-                def _revert() -> None:
+                def _revert(expected_state: TrayState = state) -> None:
+                    with self._state_lock:
+                        if self._state != expected_state:
+                            return
                     self.set_state(self.get_idle_state())
 
                 t = threading.Timer(flash_back_ms / 1000.0, _revert)
