@@ -13,6 +13,8 @@ __all__ = [
     "overlay",
     "runtime",
     "sounds",
+    "tray",
+    "win32_hotkeys",
     "win32_keys",
     "win32_process",
 ]

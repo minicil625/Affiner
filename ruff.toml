@@ -26,3 +26,6 @@ ignore = [
     "RUF003", # Intentional Unicode symbols in comments
     "SIM108", # Keep explicit multi-line if/else where clearer than nested ternaries
 ]
+
+[lint.isort]
+known-first-party = ["promptcore", "textprompt", "voiceprompt"]

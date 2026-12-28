@@ -219,9 +219,15 @@ class LLMRouter:
         notice: str | None = None
         with self._lock:
             if isinstance(exc, LLMRateLimitError):
-                self._cooldown_until[exc.provider] = now + max(1.0, exc.retry_after_s)
+                new_until = now + max(1.0, exc.retry_after_s)
+                self._cooldown_until[exc.provider] = max(
+                    self._cooldown_until.get(exc.provider, 0.0), new_until
+                )
             elif isinstance(exc, (LLMServerError, LLMTimeoutError)):
-                self._cooldown_until[exc.provider] = now + 30.0
+                new_until = now + 30.0
+                self._cooldown_until[exc.provider] = max(
+                    self._cooldown_until.get(exc.provider, 0.0), new_until
+                )
             elif isinstance(exc, LLMAuthError):
                 self._disabled_auth.add(exc.provider)
                 notice = f"Check API key for {exc.provider}"
@@ -329,6 +335,13 @@ class LLMRouter:
                     self._handle_provider_error(exc)
                     last_error = exc
                     continue
+                except Exception as exc:
+                    wrapped = LLMServerError(
+                        str(exc), provider=primary.provider, model=primary.model
+                    )
+                    self._handle_provider_error(wrapped)
+                    last_error = wrapped
+                    continue
 
             # Run post-generation guard if not already verified during hedging
             if not guard_verified and post_guard is not None and not post_guard(res):
@@ -361,6 +374,8 @@ class LLMRouter:
         early_abort_check: EarlyAbortCheck | None,
         on_first_token: Callable[[], None] | None = None,
         cancel_event: threading.Event | None = None,
+        usage_lock: threading.Lock | None = None,
+        usage_recorded: list[bool] | None = None,
     ) -> LLMResult:
         res = self.backend.generate(
             system,
@@ -376,17 +391,100 @@ class LLMRouter:
             early_abort_check=early_abort_check,
             cancel_event=cancel_event,
         )
-        # Record usage and latency EMA
-        self.rate_limiter.record_usage(
-            provider=res.provider,
-            model=res.model,
-            input_tokens=res.input_tokens,
-            output_tokens=res.output_tokens,
-            headers=res.headers,
-        )
-        metric = res.ttft_ms if route_cfg.stream else res.total_ms
-        self._record_latency(res.provider, route_cfg.stream, metric)
+        # Coordinate once-only usage accounting with hedge cancellation so a losing request
+        # completing right as `cancel_event` fires is never double-counted in `usage.json`.
+        should_record_usage = True
+        if usage_lock is not None and usage_recorded is not None:
+            with usage_lock:
+                if usage_recorded[0]:
+                    should_record_usage = False
+                else:
+                    usage_recorded[0] = True
+        if should_record_usage:
+            self.rate_limiter.record_usage(
+                provider=res.provider,
+                model=res.model,
+                input_tokens=res.input_tokens,
+                output_tokens=res.output_tokens,
+                headers=res.headers,
+            )
+        if cancel_event is None or not cancel_event.is_set():
+            metric = res.ttft_ms if route_cfg.stream else res.total_ms
+            self._record_latency(res.provider, route_cfg.stream, metric)
         return res
+
+    def _record_hedged_loser_usage(
+        self,
+        *,
+        candidate: RouteCandidate,
+        future: Future[LLMResult],
+        cancel_event: threading.Event,
+        usage_lock: threading.Lock,
+        usage_recorded: list[bool],
+        est_in_tokens: int,
+    ) -> None:
+        """Cancel losing hedged request and record estimated usage at most once if still in-flight."""
+        cancel_event.set()
+        should_record_est = False
+        with usage_lock:
+            if not usage_recorded[0] and not future.done():
+                usage_recorded[0] = True
+                should_record_est = True
+        if should_record_est:
+            self.rate_limiter.record_usage(
+                provider=candidate.provider,
+                model=candidate.model,
+                input_tokens=est_in_tokens,
+                output_tokens=0,
+            )
+
+    def _timeout_pending_hedge_futures(
+        self,
+        pending: set[Future[LLMResult]],
+        slot_by_future: dict[Future[LLMResult], tuple[RouteCandidate, threading.Event]],
+        fallback_primary: RouteCandidate,
+    ) -> LLMTimeoutError:
+        """Cancel and penalize only still-pending hedged futures without overwriting prior cooldowns."""
+        first_timeout: LLMTimeoutError | None = None
+        for p_fut in pending:
+            p_cand, p_cancel = slot_by_future[p_fut]
+            p_cancel.set()
+            t_err = LLMTimeoutError(
+                "Hedged requests timed out", provider=p_cand.provider, model=p_cand.model
+            )
+            self._handle_provider_error(t_err)
+            if first_timeout is None:
+                first_timeout = t_err
+        return first_timeout or LLMTimeoutError(
+            "Hedged requests timed out",
+            provider=fallback_primary.provider,
+            model=fallback_primary.model,
+        )
+
+    def _evaluate_hedge_future(
+        self,
+        future: Future[LLMResult],
+        candidate: RouteCandidate,
+        post_guard: Callable[[LLMResult], bool] | None,
+    ) -> tuple[LLMResult | None, LLMError | None]:
+        """Resolve a completed hedged future, updating provider errors and evaluating `post_guard`."""
+        try:
+            winner = future.result()
+        except LLMError as exc:
+            self._handle_provider_error(exc)
+            return None, exc
+        except Exception as exc:
+            wrapped = LLMServerError(str(exc), provider=candidate.provider, model=candidate.model)
+            self._handle_provider_error(wrapped)
+            return None, wrapped
+
+        if post_guard is not None and not post_guard(winner):
+            return None, LLMGuardAbortedError(
+                f"Post-generation guard failed on {winner.provider}/{winner.model}",
+                provider=winner.provider,
+                model=winner.model,
+            )
+        return winner, None
 
     def _call_with_hedge(
         self,
@@ -415,9 +513,40 @@ class LLMRouter:
         trigger_event = threading.Event()
         cancel_primary = threading.Event()
         cancel_secondary = threading.Event()
+        primary_usage_lock = threading.Lock()
+        primary_usage_recorded = [False]
+        secondary_usage_lock = threading.Lock()
+        secondary_usage_recorded = [False]
 
         def _time_left() -> float:
             return max(0.05, deadline - time.perf_counter())
+
+        def _failover_secondary(rem: float) -> tuple[LLMResult, bool, bool]:
+            try:
+                return (
+                    self._call_single(
+                        candidate=secondary,
+                        route_cfg=route_cfg,
+                        system=system,
+                        user=user,
+                        json_schema=json_schema,
+                        max_tokens=max_tokens,
+                        stop=stop,
+                        timeout_s=rem,
+                        early_abort_check=early_abort_check,
+                    ),
+                    True,
+                    False,
+                )
+            except LLMError as sec_exc:
+                self._handle_provider_error(sec_exc)
+                raise
+            except Exception as sec_exc:
+                wrapped = LLMServerError(
+                    str(sec_exc), provider=secondary.provider, model=secondary.model
+                )
+                self._handle_provider_error(wrapped)
+                raise wrapped from sec_exc
 
         def _run_primary() -> LLMResult:
             return self._call_single(
@@ -432,6 +561,8 @@ class LLMRouter:
                 early_abort_check=early_abort_check,
                 on_first_token=trigger_event.set if route_cfg.hedge.trigger == "first_token" else None,
                 cancel_event=cancel_primary,
+                usage_lock=primary_usage_lock,
+                usage_recorded=primary_usage_recorded,
             )
 
         executor = self._hedge_executor
@@ -444,31 +575,17 @@ class LLMRouter:
         if fut_primary.done():
             try:
                 return fut_primary.result(), False, False
-            except LLMError as exc:
-                self._handle_provider_error(exc)
-                # Immediately fail over to secondary within the remaining monotonic deadline
+            except Exception as exc:
+                err = (
+                    exc
+                    if isinstance(exc, LLMError)
+                    else LLMServerError(str(exc), provider=primary.provider, model=primary.model)
+                )
+                self._handle_provider_error(err)
                 rem = deadline - time.perf_counter()
                 if rem <= 0.05:
-                    raise
-                try:
-                    return (
-                        self._call_single(
-                            candidate=secondary,
-                            route_cfg=route_cfg,
-                            system=system,
-                            user=user,
-                            json_schema=json_schema,
-                            max_tokens=max_tokens,
-                            stop=stop,
-                            timeout_s=rem,
-                            early_abort_check=early_abort_check,
-                        ),
-                        True,
-                        False,
-                    )
-                except LLMError as sec_exc:
-                    self._handle_provider_error(sec_exc)
-                    raise
+                    raise err from exc
+                return _failover_secondary(rem)
 
         # Case 2: First token arrived in time during streaming -> wait for primary to finish
         if fired_in_time and route_cfg.hedge.trigger == "first_token":
@@ -489,27 +606,9 @@ class LLMRouter:
                     )
                     self._handle_provider_error(timeout_err)
                     raise timeout_err from exc
-                try:
-                    return (
-                        self._call_single(
-                            candidate=secondary,
-                            route_cfg=route_cfg,
-                            system=system,
-                            user=user,
-                            json_schema=json_schema,
-                            max_tokens=max_tokens,
-                            stop=stop,
-                            timeout_s=rem,
-                            early_abort_check=early_abort_check,
-                        ),
-                        True,
-                        False,
-                    )
-                except LLMError as sec_exc:
-                    self._handle_provider_error(sec_exc)
-                    raise
+                return _failover_secondary(rem)
 
-        # Case 3: Hedge delay elapsed without first token / full response -> launch secondary in parallel!
+        # Case 3: Hedge delay elapsed without first token / full response -> launch secondary in parallel
         rem_after_hedge = _time_left()
         est_in_tokens = max(16, (len(system) + len(user)) // 4)
 
@@ -525,65 +624,64 @@ class LLMRouter:
                 timeout_s=rem_after_hedge,
                 early_abort_check=early_abort_check,
                 cancel_event=cancel_secondary,
+                usage_lock=secondary_usage_lock,
+                usage_recorded=secondary_usage_recorded,
             )
             res.hedged = True
             return res
 
         fut_secondary: Future[LLMResult] = executor.submit(_run_secondary)
+        slot_by_future: dict[Future[LLMResult], tuple[RouteCandidate, threading.Event]] = {
+            fut_primary: (primary, cancel_primary),
+            fut_secondary: (secondary, cancel_secondary),
+        }
+        other_info: dict[
+            Future[LLMResult],
+            tuple[RouteCandidate, Future[LLMResult], threading.Event, threading.Lock, list[bool]],
+        ] = {
+            fut_primary: (
+                secondary,
+                fut_secondary,
+                cancel_secondary,
+                secondary_usage_lock,
+                secondary_usage_recorded,
+            ),
+            fut_secondary: (
+                primary,
+                fut_primary,
+                cancel_primary,
+                primary_usage_lock,
+                primary_usage_recorded,
+            ),
+        }
+
         pending: set[Future[LLMResult]] = {fut_primary, fut_secondary}
         last_err: LLMError | None = None
 
         while pending:
             wait_s = deadline - time.perf_counter()
-            if wait_s <= 0.0:
-                done: set[Future[LLMResult]] = set()
-            else:
-                done, pending = wait(pending, timeout=wait_s, return_when=FIRST_COMPLETED)
+            done, pending = (
+                wait(pending, timeout=wait_s, return_when=FIRST_COMPLETED)
+                if wait_s > 0.0
+                else (set(), pending)
+            )
             if not done:
-                cancel_primary.set()
-                cancel_secondary.set()
-                err_p = LLMTimeoutError("Hedged requests timed out", provider=primary.provider, model=primary.model)
-                err_s = LLMTimeoutError("Hedged requests timed out", provider=secondary.provider, model=secondary.model)
-                self._handle_provider_error(err_p)
-                self._handle_provider_error(err_s)
-                raise err_p
+                raise self._timeout_pending_hedge_futures(pending, slot_by_future, primary)
 
             for d in done:
-                cand_for_d = primary if d is fut_primary else secondary
-                try:
-                    winner = d.result()
-                except LLMError as exc:
-                    self._handle_provider_error(exc)
-                    last_err = exc
+                winner, eval_err = self._evaluate_hedge_future(d, slot_by_future[d][0], post_guard)
+                if winner is None:
+                    last_err = eval_err
                     continue
-                except Exception as exc:
-                    last_err = LLMServerError(
-                        str(exc), provider=cand_for_d.provider, model=cand_for_d.model
-                    )
-                    continue
-
-                if post_guard is not None and not post_guard(winner):
-                    last_err = LLMGuardAbortedError(
-                        f"Post-generation guard failed on {winner.provider}/{winner.model}",
-                        provider=winner.provider,
-                        model=winner.model,
-                    )
-                    continue
-
-                other_fut = fut_secondary if d is fut_primary else fut_primary
-                other_cand = secondary if d is fut_primary else primary
-                other_cancel = cancel_secondary if d is fut_primary else cancel_primary
-                was_in_flight = not other_fut.done()
-                other_cancel.set()
-                # Only record estimated usage if the losing provider was cancelled in-flight;
-                # if it already completed or errored, its usage/error was already handled.
-                if was_in_flight:
-                    self.rate_limiter.record_usage(
-                        provider=other_cand.provider,
-                        model=other_cand.model,
-                        input_tokens=est_in_tokens,
-                        output_tokens=0,
-                    )
+                other_cand, other_fut, other_cancel, other_lock, other_recorded = other_info[d]
+                self._record_hedged_loser_usage(
+                    candidate=other_cand,
+                    future=other_fut,
+                    cancel_event=other_cancel,
+                    usage_lock=other_lock,
+                    usage_recorded=other_recorded,
+                    est_in_tokens=est_in_tokens,
+                )
                 return winner, True, post_guard is not None
 
         if last_err is not None:

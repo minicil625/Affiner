@@ -10,9 +10,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
 from promptcore.llm.rate_limiter import RateLimiter
 from promptcore.rules.pipeline import RulePipeline
-
 from voiceprompt.audio_recorder import AudioRecorder
 from voiceprompt.config import AppSettings, HotkeysConfig, RecordingConfig, save_config_field
 from voiceprompt.hotkeys import VoiceHotkeyManager
@@ -263,10 +263,10 @@ def test_ptt_cancel_on_extra_key_and_save_config_preserves_comments(tmp_path: Pa
 
 def test_voiceprompt_main_import_and_groq_whisper_multipart_touch(monkeypatch: pytest.MonkeyPatch) -> None:
     import httpx
-    from promptcore.llm.net import ConnectionManager
 
     import voiceprompt.main as vp_main
     import voiceprompt.stt.groq_whisper as groq_mod
+    from promptcore.llm.net import ConnectionManager
 
     assert hasattr(vp_main, "VoicePromptOrchestrator")
     assert hasattr(vp_main, "check_clean_guard")

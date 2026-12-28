@@ -14,6 +14,7 @@ import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,30 @@ if IS_WINDOWS:
         ]
 
 
+@lru_cache(maxsize=1)
+def _get_user32() -> Any:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.GetCursorPos.restype = wintypes.BOOL
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.MonitorFromPoint.restype = wintypes.HMONITOR
+    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+    user32.GetMonitorInfoW.restype = wintypes.BOOL
+    user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+    user32.GetGUIThreadInfo.restype = wintypes.BOOL
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.ClientToScreen.restype = wintypes.BOOL
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    user32.SetWindowLongW.restype = ctypes.c_long
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    return user32
+
+
 def get_monitor_work_area(point: tuple[int, int] | None = None) -> tuple[int, int, int, int] | None:
     """
     Return `(left, top, right, bottom)` work area of the monitor containing `point`
@@ -64,14 +89,7 @@ def get_monitor_work_area(point: tuple[int, int] | None = None) -> tuple[int, in
     if not IS_WINDOWS:
         return None
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-        user32.GetCursorPos.restype = wintypes.BOOL
-        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-        user32.MonitorFromPoint.restype = wintypes.HMONITOR
-        user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
-        user32.GetMonitorInfoW.restype = wintypes.BOOL
-
+        user32 = _get_user32()
         if point is not None:
             pt = wintypes.POINT(point[0], point[1])
         else:
@@ -99,12 +117,7 @@ def get_caret_screen_position() -> tuple[int, int] | None:
     if not IS_WINDOWS:
         return None
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
-        user32.GetGUIThreadInfo.restype = wintypes.BOOL
-        user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-        user32.ClientToScreen.restype = wintypes.BOOL
-
+        user32 = _get_user32()
         info = GUITHREADINFO()
         info.cbSize = ctypes.sizeof(GUITHREADINFO)
         if not user32.GetGUIThreadInfo(0, ctypes.byref(info)):
@@ -125,6 +138,51 @@ def _render_level_bar(level: float, slots: int = 8) -> str:
     clamped = max(0.0, min(1.0, level))
     filled = round(clamped * slots)
     return "▮" * filled + "▯" * (slots - filled)
+
+
+def _apply_win32_overlay_styles(hwnd: int) -> tuple[Any, int]:
+    """Apply `WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW` and return `(user32, parent_hwnd)`."""
+    if not IS_WINDOWS or not hwnd:
+        return None, hwnd
+    user32 = _get_user32()
+    parent_hwnd = int(user32.GetParent(hwnd) or hwnd)
+    ex_style = int(user32.GetWindowLongW(parent_hwnd, GWL_EXSTYLE))
+    new_style = (
+        ex_style
+        | WS_EX_NOACTIVATE
+        | WS_EX_TRANSPARENT
+        | WS_EX_TOOLWINDOW
+        | WS_EX_TOPMOST
+        | WS_EX_LAYERED
+    )
+    user32.SetWindowLongW(parent_hwnd, GWL_EXSTYLE, new_style)
+    return user32, parent_hwnd
+
+
+def _compute_pill_geometry(
+    width: int,
+    height: int,
+    screen_width: int,
+    screen_height: int,
+    *,
+    use_caret: bool,
+) -> tuple[int, int]:
+    """Compute `(x, y)` coordinates for the floating pill within the active monitor work area."""
+    caret_pos = get_caret_screen_position() if use_caret else None
+    mon_rect = get_monitor_work_area(caret_pos)
+    if mon_rect is not None:
+        m_left, m_top, m_right, m_bottom = mon_rect
+    else:
+        m_left, m_top = 0, 0
+        m_right, m_bottom = screen_width, screen_height
+
+    if caret_pos is not None:
+        x = max(m_left + 16, min(m_right - width - 16, caret_pos[0]))
+        y = max(m_top + 16, min(m_bottom - height - 48, caret_pos[1] + 12))
+    else:
+        x = m_left + (m_right - m_left - width) // 2
+        y = m_bottom - height - 72
+    return x, y
 
 
 @dataclass
@@ -156,35 +214,49 @@ class StatusOverlay:
         self.progress_auto_hide_ms = progress_auto_hide_ms
         self._thread_name = thread_name
         self._cmd_queue: queue.Queue[_OverlayCommand] = queue.Queue()
+        self._lifecycle_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._tk_available: bool = False
+        self._stopped: bool = False
+
+    def _can_enqueue(self) -> bool:
+        if self._stopped:
+            return False
+        return not (self._ready.is_set() and not self._tk_available)
 
     def start(self, *, wait_ready: bool = False, timeout: float = 2.0) -> bool:
-        if self._thread is None or not self._thread.is_alive():
-            self._ready.clear()
-            self._tk_available = False
-            self._thread = threading.Thread(target=self._ui_loop, daemon=True, name=self._thread_name)
-            self._thread.start()
+        with self._lifecycle_lock:
+            self._stopped = False
+            if self._thread is None or not self._thread.is_alive():
+                self._ready.clear()
+                self._tk_available = False
+                self._thread = threading.Thread(target=self._ui_loop, daemon=True, name=self._thread_name)
+                self._thread.start()
         if wait_ready:
             self._ready.wait(timeout=timeout)
         return self._tk_available
 
     def stop(self) -> None:
-        self._cmd_queue.put(_OverlayCommand(kind="quit"))
+        with self._lifecycle_lock:
+            self._stopped = True
+            should_signal = self._thread is not None and self._thread.is_alive()
+        if should_signal:
+            self._cmd_queue.put(_OverlayCommand(kind="quit"))
 
     def run_on_ui_thread(self, callback: Callable[[Any], None]) -> bool:
         """Schedule `callback(tk_root)` on the single Tkinter thread."""
-        if self._ready.is_set() and not self._tk_available:
-            return False
-        if self._thread is not None and self._thread.is_alive():
-            self._cmd_queue.put(_OverlayCommand(kind="run_callback", callback=callback))
-            return True
+        with self._lifecycle_lock:
+            if not self._can_enqueue():
+                return False
+            if self._thread is not None and self._thread.is_alive():
+                self._cmd_queue.put(_OverlayCommand(kind="run_callback", callback=callback))
+                return True
         return False
 
     def show_recording(self, mode_label: str = "Listening…") -> None:
         """Show the red recording pill with a live microphone level meter immediately."""
-        if not self.enabled:
+        if not self.enabled or not self._can_enqueue():
             return
         self._cmd_queue.put(
             _OverlayCommand(
@@ -197,7 +269,7 @@ class StatusOverlay:
 
     def update_level(self, level: float) -> None:
         """Update the live microphone level meter in the recording pill."""
-        if not self.enabled or (self._ready.is_set() and not self._tk_available):
+        if not self.enabled or not self._can_enqueue():
             return
         if self._cmd_queue.qsize() >= 64:
             return
@@ -205,7 +277,7 @@ class StatusOverlay:
 
     def show_progress(self, text: str, delay_ms: int = 150) -> None:
         """Show an in-progress pill only if `hide()`/`hide_progress()` hasn't been called within `delay_ms`."""
-        if not self.enabled:
+        if not self.enabled or not self._can_enqueue():
             return
         self._cmd_queue.put(
             _OverlayCommand(
@@ -218,7 +290,7 @@ class StatusOverlay:
 
     def show_toast(self, text: str, duration_ms: int = 1300, color: str = "#10b981") -> None:
         """Show a brief non-activating notification pill."""
-        if not self.enabled:
+        if not self.enabled or not self._can_enqueue():
             return
         self._cmd_queue.put(
             _OverlayCommand(
@@ -230,13 +302,13 @@ class StatusOverlay:
         )
 
     def hide(self) -> None:
-        if self._ready.is_set() and not self._tk_available:
+        if not self._can_enqueue():
             return
         self._cmd_queue.put(_OverlayCommand(kind="hide"))
 
     def hide_progress(self) -> None:
         """Hide recording/progress pills without cancelling active status or error toasts."""
-        if self._ready.is_set() and not self._tk_available:
+        if not self._can_enqueue():
             return
         self._cmd_queue.put(_OverlayCommand(kind="hide_progress"))
 
@@ -250,6 +322,8 @@ class StatusOverlay:
             return
 
         try:
+            from functools import partial
+
             root = tk.Tk()
             root.withdraw()
             root.overrideredirect(True)
@@ -274,50 +348,25 @@ class StatusOverlay:
             msg_label.pack(side="left")
 
             root.update_idletasks()
-            hwnd = int(root.winfo_id())
+            user32, parent_hwnd = _apply_win32_overlay_styles(int(root.winfo_id()))
 
-            user32: Any = None
-            if IS_WINDOWS and hwnd:
-                user32 = ctypes.WinDLL("user32", use_last_error=True)
-                user32.GetParent.argtypes = [wintypes.HWND]
-                user32.GetParent.restype = wintypes.HWND
-                user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-                user32.GetWindowLongW.restype = ctypes.c_long
-                user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
-                user32.SetWindowLongW.restype = ctypes.c_long
-                user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-                user32.ShowWindow.restype = wintypes.BOOL
-
-                parent_hwnd = int(user32.GetParent(hwnd) or hwnd)
-                ex_style = int(user32.GetWindowLongW(parent_hwnd, GWL_EXSTYLE))
-                new_style = (
-                    ex_style
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_TOOLWINDOW
-                    | WS_EX_TOPMOST
-                    | WS_EX_LAYERED
-                )
-                user32.SetWindowLongW(parent_hwnd, GWL_EXSTYLE, new_style)
-            else:
-                parent_hwnd = hwnd
-
-            pending_after_id: str | None = None
-            recording_base_text: str = ""
-            is_showing_recording: bool = False
-            is_showing_toast: bool = False
+            state: dict[str, Any] = {
+                "pending_after_id": None,
+                "recording_base_text": "",
+                "is_showing_recording": False,
+                "is_showing_toast": False,
+            }
 
             def _cancel_pending() -> None:
-                nonlocal pending_after_id
-                if pending_after_id is not None:
+                after_id = state["pending_after_id"]
+                if after_id is not None:
                     with contextlib.suppress(Exception):
-                        root.after_cancel(pending_after_id)
-                    pending_after_id = None
+                        root.after_cancel(after_id)
+                    state["pending_after_id"] = None
 
             def _hide_window() -> None:
-                nonlocal is_showing_recording, is_showing_toast
-                is_showing_recording = False
-                is_showing_toast = False
+                state["is_showing_recording"] = False
+                state["is_showing_toast"] = False
                 _cancel_pending()
                 if IS_WINDOWS and user32 is not None and parent_hwnd:
                     user32.ShowWindow(parent_hwnd, SW_HIDE)
@@ -325,29 +374,18 @@ class StatusOverlay:
                     root.withdraw()
 
             def _display_now(text: str, accent: str, auto_hide_ms: int | None = None) -> None:
-                nonlocal pending_after_id
                 dot_label.configure(fg=accent)
                 msg_label.configure(text=text)
                 root.update_idletasks()
                 w = root.winfo_reqwidth()
                 h = root.winfo_reqheight()
-
-                caret_pos = get_caret_screen_position() if self.use_caret else None
-                mon_rect = get_monitor_work_area(caret_pos)
-                if mon_rect is not None:
-                    m_left, m_top, m_right, m_bottom = mon_rect
-                else:
-                    m_left, m_top = 0, 0
-                    m_right = root.winfo_screenwidth()
-                    m_bottom = root.winfo_screenheight()
-
-                if caret_pos is not None:
-                    x = max(m_left + 16, min(m_right - w - 16, caret_pos[0]))
-                    y = max(m_top + 16, min(m_bottom - h - 48, caret_pos[1] + 12))
-                else:
-                    x = m_left + (m_right - m_left - w) // 2
-                    y = m_bottom - h - 72
-
+                x, y = _compute_pill_geometry(
+                    w,
+                    h,
+                    root.winfo_screenwidth(),
+                    root.winfo_screenheight(),
+                    use_caret=self.use_caret,
+                )
                 root.geometry(f"{w}x{h}+{x}+{y}")
                 if IS_WINDOWS and user32 is not None and parent_hwnd:
                     user32.ShowWindow(parent_hwnd, SW_SHOWNOACTIVATE)
@@ -355,62 +393,64 @@ class StatusOverlay:
                     root.deiconify()
 
                 if auto_hide_ms is not None:
-                    pending_after_id = root.after(auto_hide_ms, _hide_window)
+                    state["pending_after_id"] = root.after(auto_hide_ms, _hide_window)
+
+            def _handle_command(cmd: _OverlayCommand) -> bool:
+                """Handle one queued overlay command; return True if quitting."""
+                if cmd.kind == "quit":
+                    root.destroy()
+                    return True
+                if cmd.kind == "hide":
+                    _hide_window()
+                elif cmd.kind == "hide_progress":
+                    if not state["is_showing_toast"]:
+                        _hide_window()
+                elif cmd.kind == "show_recording":
+                    _cancel_pending()
+                    state["is_showing_recording"] = True
+                    state["is_showing_toast"] = False
+                    state["recording_base_text"] = cmd.text or "Listening"
+                    bar = _render_level_bar(cmd.level)
+                    _display_now(f"{state['recording_base_text']}  {bar}", cmd.accent_color, auto_hide_ms=None)
+                elif cmd.kind == "update_level":
+                    if state["is_showing_recording"]:
+                        bar = _render_level_bar(cmd.level)
+                        msg_label.configure(text=f"{state['recording_base_text']}  {bar}")
+                elif cmd.kind == "show_progress":
+                    state["is_showing_recording"] = False
+                    state["is_showing_toast"] = False
+                    _cancel_pending()
+                    if cmd.delay_ms > 0:
+                        state["pending_after_id"] = root.after(
+                            cmd.delay_ms,
+                            partial(
+                                _display_now,
+                                cmd.text,
+                                cmd.accent_color,
+                                auto_hide_ms=self.progress_auto_hide_ms,
+                            ),
+                        )
+                    else:
+                        _display_now(cmd.text, cmd.accent_color, auto_hide_ms=self.progress_auto_hide_ms)
+                elif cmd.kind == "show_toast":
+                    state["is_showing_recording"] = False
+                    state["is_showing_toast"] = True
+                    _cancel_pending()
+                    _display_now(cmd.text, cmd.accent_color, auto_hide_ms=cmd.duration_ms)
+                elif cmd.kind == "run_callback" and cmd.callback is not None:
+                    try:
+                        cmd.callback(root)
+                    except Exception as cb_exc:
+                        logger.warning("UI thread callback failed: %s", cb_exc)
+                return False
 
             def _poll_queue() -> None:
-                nonlocal pending_after_id, recording_base_text, is_showing_recording, is_showing_toast
                 quitting = False
                 try:
                     while True:
-                        cmd = self._cmd_queue.get_nowait()
-                        if cmd.kind == "quit":
+                        if _handle_command(self._cmd_queue.get_nowait()):
                             quitting = True
-                            root.destroy()
                             return
-                        if cmd.kind == "hide":
-                            _hide_window()
-                        elif cmd.kind == "hide_progress":
-                            if not is_showing_toast:
-                                _hide_window()
-                        elif cmd.kind == "show_recording":
-                            _cancel_pending()
-                            is_showing_recording = True
-                            is_showing_toast = False
-                            recording_base_text = cmd.text or "Listening"
-                            bar = _render_level_bar(cmd.level)
-                            _display_now(f"{recording_base_text}  {bar}", cmd.accent_color, auto_hide_ms=None)
-                        elif cmd.kind == "update_level":
-                            if is_showing_recording:
-                                bar = _render_level_bar(cmd.level)
-                                msg_label.configure(text=f"{recording_base_text}  {bar}")
-                        elif cmd.kind == "show_progress":
-                            is_showing_recording = False
-                            is_showing_toast = False
-                            _cancel_pending()
-                            if cmd.delay_ms > 0:
-                                from functools import partial
-
-                                pending_after_id = root.after(
-                                    cmd.delay_ms,
-                                    partial(
-                                        _display_now,
-                                        cmd.text,
-                                        cmd.accent_color,
-                                        auto_hide_ms=self.progress_auto_hide_ms,
-                                    ),
-                                )
-                            else:
-                                _display_now(cmd.text, cmd.accent_color, auto_hide_ms=self.progress_auto_hide_ms)
-                        elif cmd.kind == "show_toast":
-                            is_showing_recording = False
-                            is_showing_toast = True
-                            _cancel_pending()
-                            _display_now(cmd.text, cmd.accent_color, auto_hide_ms=cmd.duration_ms)
-                        elif cmd.kind == "run_callback" and cmd.callback is not None:
-                            try:
-                                cmd.callback(root)
-                            except Exception as cb_exc:
-                                logger.warning("UI thread callback failed: %s", cb_exc)
                 except queue.Empty:
                     pass
                 except Exception as poll_exc:

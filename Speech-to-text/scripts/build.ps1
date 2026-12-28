@@ -15,5 +15,9 @@ if (-not (Test-Path $SileroModel)) {
 
 Write-Host "[1/1] Building one-folder package via voiceprompt.spec..." -ForegroundColor Cyan
 uv run --with pyinstaller pyinstaller voiceprompt.spec --noconfirm --clean
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[!] PyInstaller build failed (exit $LASTEXITCODE)." -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 
 Write-Host "`n[✓] Build complete: $(Join-Path $ProjectRoot 'dist\VoicePromptAI\VoicePromptAI.exe')" -ForegroundColor Green

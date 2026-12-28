@@ -13,7 +13,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Final
 
-from promptcore.secrets import redact_key
+from promptcore.secrets import _redact_patterns, redact_key
 
 IS_WINDOWS: Final[bool] = sys.platform == "win32"
 ERROR_ALREADY_EXISTS: Final[int] = 183
@@ -27,7 +27,8 @@ class KeyRedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         raw = super().format(record)
         if getattr(self._guard, "active", False):
-            return raw
+            # Still scrub raw Bearer/provider-prefix tokens without re-entering keyring lookups
+            return _redact_patterns(raw)
         self._guard.active = True
         try:
             return redact_key(raw)

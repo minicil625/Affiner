@@ -116,6 +116,8 @@ def apply_stt_guards(
                 ms=result.ms,
                 audio_seconds=result.audio_seconds,
                 headers=result.headers,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
             )
 
         joined_text = " ".join(s.text.strip() for s in kept_segments if s.text.strip())
@@ -131,6 +133,8 @@ def apply_stt_guards(
                 ms=result.ms,
                 audio_seconds=result.audio_seconds,
                 headers=result.headers,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
             )
         kept_segments = []
 
@@ -140,10 +144,16 @@ def apply_stt_guards(
 
     kept_words: list[WordConfidence] = []
     if cleaned_text and result.word_confidences:
-        if result.segments and len(kept_segments) < len(result.segments):
+        segments_dropped = bool(result.segments) and len(kept_segments) < len(result.segments)
+        text_collapsed = cleaned_text != joined_text
+        if segments_dropped or text_collapsed:
             kept_set = {id(s) for s in kept_segments}
             seg_word_counts = [len(s.text.split()) for s in result.segments]
-            if sum(seg_word_counts) == len(result.word_confidences):
+            if (
+                segments_dropped
+                and not text_collapsed
+                and sum(seg_word_counts) == len(result.word_confidences)
+            ):
                 # Exact segment-aligned slicing preserves both order and technical tokens (e.g. main.py)
                 cursor = 0
                 for seg, count in zip(result.segments, seg_word_counts, strict=True):
@@ -152,20 +162,27 @@ def apply_stt_guards(
                     if id(seg) in kept_set:
                         kept_words.extend(seg_words)
             else:
-                from collections import Counter
+                from difflib import SequenceMatcher
 
-                def _norm_tok(raw_tok: str) -> str:
-                    return re.sub(r"^[^a-z0-9]+|[^a-z0-9]+$", "", raw_tok.lower())
-
-                allowed_tokens = Counter(
-                    t for t in (_norm_tok(w) for w in cleaned_text.split()) if t
-                )
-                # Walk kept segments' text in order, skipping dropped leading words cleanly
-                for wc in result.word_confidences:
-                    norm_w = _norm_tok(wc.word)
-                    if norm_w and allowed_tokens[norm_w] > 0:
-                        allowed_tokens[norm_w] -= 1
-                        kept_words.append(wc)
+                indexed_tokens: list[tuple[int, str]] = [
+                    (idx, tok)
+                    for idx, wc in enumerate(result.word_confidences)
+                    for tok in re.findall(r"[a-z0-9]+", wc.word.lower())
+                ]
+                kept_tokens = re.findall(r"[a-z0-9]+", cleaned_text.lower())
+                if indexed_tokens and kept_tokens:
+                    matcher = SequenceMatcher(
+                        None,
+                        [tok for _, tok in indexed_tokens],
+                        kept_tokens,
+                        autojunk=False,
+                    )
+                    kept_indices: set[int] = set()
+                    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
+                        if tag == "equal":
+                            for k in range(i1, i2):
+                                kept_indices.add(indexed_tokens[k][0])
+                    kept_words = [result.word_confidences[i] for i in sorted(kept_indices)]
         else:
             kept_words = list(result.word_confidences)
 
@@ -178,4 +195,6 @@ def apply_stt_guards(
         ms=result.ms,
         audio_seconds=result.audio_seconds,
         headers=result.headers,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
     )

@@ -9,7 +9,8 @@ import ctypes
 import sys
 import time
 from collections.abc import Iterable
-from typing import Final
+from functools import lru_cache
+from typing import Any, Final
 
 IS_WINDOWS: Final[bool] = sys.platform == "win32"
 
@@ -164,8 +165,12 @@ def parse_shortcut_vks(shortcut: str) -> tuple[list[int], int]:
             if vk not in mod_vks:
                 mod_vks.append(vk)
         elif part in NAMED_VK_MAP:
+            if primary_vk is not None:
+                raise ValueError(f"Shortcut {shortcut!r} specifies multiple primary keys")
             primary_vk = NAMED_VK_MAP[part]
         elif len(part) == 1 and ("a" <= part <= "z" or "0" <= part <= "9"):
+            if primary_vk is not None:
+                raise ValueError(f"Shortcut {shortcut!r} specifies multiple primary keys")
             primary_vk = ord(part.upper())
         else:
             raise ValueError(f"Unrecognized key token {part!r} in shortcut {shortcut!r}")
@@ -174,6 +179,30 @@ def parse_shortcut_vks(shortcut: str) -> tuple[list[int], int]:
         raise ValueError(f"Shortcut {shortcut!r} is missing a primary non-modifier key")
 
     return mod_vks, primary_vk
+
+
+@lru_cache(maxsize=1)
+def _get_user32() -> Any:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
+    user32.SendInput.restype = wintypes.UINT
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+    user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+    user32.GetKeyboardLayout.restype = wintypes.HKL
+    user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.HKL]
+    user32.MapVirtualKeyExW.restype = wintypes.UINT
+    user32.ToUnicodeEx.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_ubyte),
+        wintypes.LPWSTR,
+        ctypes.c_int,
+        wintypes.UINT,
+        wintypes.HKL,
+    ]
+    user32.ToUnicodeEx.restype = ctypes.c_int
+    return user32
 
 
 def shortcut_to_win32_modifiers_and_vk(shortcut: str) -> tuple[int, int]:
@@ -227,9 +256,7 @@ def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
 def _send_inputs(inputs: list[INPUT]) -> int:
     if not IS_WINDOWS or not inputs:
         return len(inputs)
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.SendInput.argtypes = [wintypes.UINT, ctypes.c_void_p, ctypes.c_int]
-    user32.SendInput.restype = wintypes.UINT
+    user32 = _get_user32()
     arr = (INPUT * len(inputs))(*inputs)
     return int(user32.SendInput(len(inputs), ctypes.byref(arr), ctypes.sizeof(INPUT)))
 
@@ -237,10 +264,7 @@ def _send_inputs(inputs: list[INPUT]) -> int:
 def is_key_pressed(vk: int) -> bool:
     if not IS_WINDOWS:
         return False
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-    user32.GetAsyncKeyState.restype = ctypes.c_short
-    state = user32.GetAsyncKeyState(vk)
+    state = _get_user32().GetAsyncKeyState(vk)
     return bool(state & 0x8000)
 
 
@@ -275,26 +299,30 @@ def release_modifiers(wait_for_release: bool = False, timeout_ms: int = 300) -> 
                 break
             time.sleep(0.005)
 
-    up_events: list[INPUT] = []
-    if any(is_key_pressed(vk) for vk in (VK_LWIN, VK_RWIN, VK_MENU, VK_LMENU, VK_RMENU)):
-        up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=False))
-        up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=True))
-
     pressed_mods: set[int] = set()
     for vk in MODIFIER_VKS:
         if is_key_pressed(vk):
             pressed_mods.add(vk)
-            up_events.append(_make_key_input(vk, key_up=True))
 
-    # Only emit generic base modifier key-up when that modifier family was actually pressed
-    # (prevents an unsolicited VK_MENU key-up from activating the target window's menu bar).
+    # Include generic base modifier key-up only when that modifier family was actually pressed,
+    # then emit all key-ups in strict MODIFIER_VKS order (Alt/Win before Ctrl before Shift)
+    # so VK_MENU is never released after VK_CONTROL (which would activate the menu bar).
     for base_vk, family in (
         (VK_MENU, (VK_MENU, VK_LMENU, VK_RMENU)),
         (VK_CONTROL, (VK_CONTROL, VK_LCONTROL, VK_RCONTROL)),
         (VK_SHIFT, (VK_SHIFT, VK_LSHIFT, VK_RSHIFT)),
     ):
-        if base_vk not in pressed_mods and any(k in pressed_mods for k in family):
-            up_events.append(_make_key_input(base_vk, key_up=True))
+        if any(k in pressed_mods for k in family):
+            pressed_mods.add(base_vk)
+
+    up_events: list[INPUT] = []
+    if any(vk in pressed_mods for vk in (VK_LWIN, VK_RWIN, VK_MENU, VK_LMENU, VK_RMENU)):
+        up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=False))
+        up_events.append(_make_key_input(VK_UNASSIGNED_MASK, key_up=True))
+
+    for vk in MODIFIER_VKS:
+        if vk in pressed_mods:
+            up_events.append(_make_key_input(vk, key_up=True))
 
     if up_events:
         _send_inputs(up_events)
@@ -334,22 +362,7 @@ def check_altgr_conflicts(
         return []
     conflicts: list[str] = []
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
-        user32.GetKeyboardLayout.restype = wintypes.HKL
-        user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.HKL]
-        user32.MapVirtualKeyExW.restype = wintypes.UINT
-        user32.ToUnicodeEx.argtypes = [
-            wintypes.UINT,
-            wintypes.UINT,
-            ctypes.POINTER(ctypes.c_ubyte),
-            wintypes.LPWSTR,
-            ctypes.c_int,
-            wintypes.UINT,
-            wintypes.HKL,
-        ]
-        user32.ToUnicodeEx.restype = ctypes.c_int
-
+        user32 = _get_user32()
         hkl = user32.GetKeyboardLayout(0)
         key_state = (ctypes.c_ubyte * 256)()
         key_state[VK_CONTROL] = 0x80

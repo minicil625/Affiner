@@ -187,7 +187,7 @@ def generate_synthetic_cases(count: int = 105) -> list[EvalCase]:
 class RecordedResponseBackend:
     """
     Wraps a live or deterministic backend with a disk cache in `recorded_responses/`
-    keyed by `(provider, model, sha1(system + user))` (Task 4.2).
+    keyed by `(provider, model, sha256(request parameters))` (Task 4.2).
     """
 
     def __init__(
@@ -201,14 +201,41 @@ class RecordedResponseBackend:
         self.live_backend = live_backend
         self.throttle_s = throttle_s
 
+    def close(self) -> None:
+        if self.live_backend is not None:
+            self.live_backend.close()
+
     def warmup(self, provider: str) -> bool:
         return True
 
     def healthy(self, provider: str) -> bool:
         return True
 
-    def _cache_file(self, provider: str, model: str, system: str, user: str) -> Path:
-        digest = hashlib.sha1(f"{system}\n---\n{user}".encode()).hexdigest()[:16]
+    def _cache_file(
+        self,
+        provider: str,
+        model: str,
+        system: str,
+        user: str,
+        *,
+        json_schema: dict[str, Any] | None = None,
+        max_tokens: int = 256,
+        stream: bool = False,
+        stop: list[str] | None = None,
+    ) -> Path:
+        key_payload = json.dumps(
+            {
+                "system": system,
+                "user": user,
+                "json_schema": json_schema,
+                "max_tokens": max_tokens,
+                "stream": stream,
+                "stop": stop,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        digest = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:16]
         safe_model = re.sub(r"[^A-Za-z0-9_.-]+", "_", model)
         return self.cache_dir / f"{provider}__{safe_model}__{digest}.json"
 
@@ -228,7 +255,16 @@ class RecordedResponseBackend:
         early_abort_check: EarlyAbortCheck | None = None,
         cancel_event: Any = None,
     ) -> LLMResult:
-        cfile = self._cache_file(provider, model, system, user)
+        cfile = self._cache_file(
+            provider,
+            model,
+            system,
+            user,
+            json_schema=json_schema,
+            max_tokens=max_tokens,
+            stream=stream,
+            stop=stop,
+        )
         if cfile.exists():
             data = json.loads(cfile.read_text(encoding="utf-8"))
             if on_first_token:
@@ -407,6 +443,8 @@ def run_evaluation_suite(
                     exp_words = {w.lower() for w in re.findall(r"[A-Za-z0-9._/-]+", case.mode3_expected_goal)}
                     if exp_words:
                         mode3_overlaps.append(len(goal_words & exp_words) / len(exp_words))
+
+    engine.close()
 
     total = len(cases)
     return EvalSummary(

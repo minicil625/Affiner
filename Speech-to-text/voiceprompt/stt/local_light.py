@@ -70,10 +70,16 @@ class LocalWhisperBackend:
 
         if preload and is_faster_whisper_installed():
             threading.Thread(
-                target=self._ensure_model,
+                target=self._preload_model,
                 daemon=True,
                 name="local-whisper-preload",
             ).start()
+
+    def _preload_model(self) -> None:
+        try:
+            self._ensure_model()
+        except Exception as exc:
+            logger.warning("Background local STT model preload failed: %s", exc)
 
     def configure(self, model_name: str, device: str) -> None:
         """Update model/device configuration and invalidate cached model if changed."""

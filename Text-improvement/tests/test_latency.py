@@ -16,9 +16,9 @@ import time
 from pathlib import Path
 
 import pytest
+
 from promptcore.config import CoreSettings
 from promptcore.prompt_engine import PromptEngine
-
 from textprompt.config import AppSettings
 from textprompt.typo import TypoEngine
 

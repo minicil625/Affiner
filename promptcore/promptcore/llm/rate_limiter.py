@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -35,8 +36,11 @@ def _parse_int_header(headers: dict[str, str], *keys: str) -> int | None:
         val = headers.get(k.lower())
         if val is not None:
             try:
-                return int(float(val))
-            except ValueError:
+                fval = float(val)
+                if not math.isfinite(fval):
+                    continue
+                return int(fval)
+            except (ValueError, OverflowError):
                 continue
     return None
 
@@ -48,12 +52,14 @@ def _parse_duration_seconds(raw: str | None, *, now_ts: float | None = None) -> 
     s = raw.strip()
     try:
         val = float(s)
+        if not math.isfinite(val):
+            return None
         # Numeric values > 1e9 are Unix epoch seconds (e.g. 1735260000); convert to delta from now
         if val > 1_000_000_000.0:
             ref = now_ts if now_ts is not None else time.time()
             return max(0.0, val - ref)
-        return val
-    except ValueError:
+        return max(0.0, val)
+    except (ValueError, OverflowError):
         pass
     if not _DURATION_FULL_RE.match(s):
         return None
@@ -62,7 +68,10 @@ def _parse_duration_seconds(raw: str | None, *, now_ts: float | None = None) -> 
         return None
     total = 0.0
     for val_s, unit in parts:
-        val = float(val_s)
+        try:
+            val = float(val_s)
+        except (ValueError, OverflowError):
+            return None
         u = unit.lower()
         if u == "ms":
             total += val / 1000.0
@@ -72,7 +81,12 @@ def _parse_duration_seconds(raw: str | None, *, now_ts: float | None = None) -> 
             total += val * 60.0
         elif u == "h":
             total += val * 3600.0
-    return total
+    if not math.isfinite(total):
+        return None
+    return max(0.0, total)
+
+
+parse_duration_seconds = _parse_duration_seconds
 
 
 class RateLimiter:
@@ -105,7 +119,7 @@ class RateLimiter:
         ] = {}
         # Cached daily usage snapshot from usage.json to avoid FileLock + JSON parse on every candidate check
         self._daily_cache_day: str | None = None
-        self._daily_cache_sig: tuple[int, int] | None = None
+        self._daily_cache_sig: tuple[int, int, int] | None = None
         self._daily_cache_providers: dict[str, dict[str, Any]] = {}
 
     def update_limits(
@@ -120,23 +134,23 @@ class RateLimiter:
             if safety_margin is not None:
                 self.safety_margin = max(0.0, min(0.50, safety_margin))
 
-    def _prune_minute_window(self, provider: str, now: float) -> list[tuple[float, int]]:
+    def _prune_minute_window(self, provider: str, now_mono: float) -> list[tuple[float, int]]:
         events = self._minute_events.get(provider, [])
-        cutoff = now - 60.0
+        cutoff = now_mono - 60.0
         kept = [(ts, tok) for ts, tok in events if ts > cutoff]
         self._minute_events[provider] = kept
         return kept
 
-    def _stat_sig(self) -> tuple[int, int] | None:
+    def _stat_sig(self) -> tuple[int, int, int] | None:
         try:
             st = self.usage_path.stat()
-            return (st.st_mtime_ns, st.st_size)
+            return (st.st_ino, st.st_mtime_ns, st.st_size)
         except OSError:
             return None
 
     def _get_daily_providers_cached(self, today: str) -> dict[str, dict[str, Any]]:
         """
-        Return cached daily usage map if `usage.json` `(mtime_ns, size)` and UTC day match,
+        Return cached daily usage map if `usage.json` `(ino, mtime_ns, size)` and UTC day match,
         otherwise refresh under `FileLock`. Eliminates repeated disk/lock overhead in `has_capacity()`.
         """
         cur_sig = self._stat_sig()
@@ -155,11 +169,11 @@ class RateLimiter:
             data = self._read_usage_disk(today)
             providers = dict(data.get("providers", {}))
             fresh_sig = self._stat_sig()
-        with self._mem_lock:
-            self._daily_cache_day = today
-            self._daily_cache_sig = fresh_sig
-            self._daily_cache_providers = providers
-            return providers
+            with self._mem_lock:
+                self._daily_cache_day = today
+                self._daily_cache_sig = fresh_sig
+                self._daily_cache_providers = providers
+                return providers
 
     def _read_usage_disk(self, today: str) -> dict[str, Any]:
         """Read shared usage.json inside FileLock, resetting if UTC date rolled over."""
@@ -193,17 +207,18 @@ class RateLimiter:
         above `safety_margin` (default 10%).
         """
         norm = provider.strip().lower()
-        now = time.time()
+        now_mono = time.monotonic()
+        now_wall = time.time()
         with self._mem_lock:
             lim = self.limits.get(norm, ProviderLimits())
             margin = self.safety_margin if safety_margin is None else safety_margin
             keep_ratio = max(0.05, 1.0 - margin)
 
-            # 1. Check live header overrides if fresh (< 45 seconds old)
+            # 1. Check live header overrides if fresh (< 45 seconds old, monotonic clock)
             override = self._header_overrides.get(norm)
             if override is not None:
                 ts, rem_rpm, rem_rpd, rem_tpm, rem_tpd = override
-                if (now - ts) < 45.0:
+                if (now_mono - ts) < 45.0:
                     if rem_rpm is not None and rem_rpm <= max(1, int(lim.rpm * margin)):
                         return False
                     if rem_rpd is not None and rem_rpd <= max(1, int(lim.rpd * margin)):
@@ -214,7 +229,7 @@ class RateLimiter:
                         return False
 
             # 2. Check in-memory 60s window (RPM / TPM)
-            events = self._prune_minute_window(norm, now)
+            events = self._prune_minute_window(norm, now_mono)
             used_rpm = len(events)
             used_tpm = sum(tok for _, tok in events)
             if used_rpm + 1 > max(1, int(lim.rpm * keep_ratio)):
@@ -222,8 +237,8 @@ class RateLimiter:
             if used_tpm + estimated_tokens > max(estimated_tokens, int(lim.tpm * keep_ratio)):
                 return False
 
-        # 3. Check shared daily usage file (RPD / TPD) via mtime-keyed cache
-        today = _utc_day_str(now)
+        # 3. Check shared daily usage file (RPD / TPD) via inode/mtime-keyed cache
+        today = _utc_day_str(now_wall)
         try:
             providers = self._get_daily_providers_cached(today)
             p_stats = providers.get(norm, {"requests": 0, "tokens": 0})
@@ -252,11 +267,12 @@ class RateLimiter:
         """
         norm = provider.strip().lower()
         total_tokens = max(1, input_tokens + output_tokens)
-        now = time.time()
+        now_mono = time.monotonic()
+        now_wall = time.time()
 
         with self._mem_lock:
-            events = self._prune_minute_window(norm, now)
-            events.append((now, total_tokens))
+            events = self._prune_minute_window(norm, now_mono)
+            events.append((now_mono, total_tokens))
 
             if headers:
                 lim = self.limits.get(norm, ProviderLimits())
@@ -267,7 +283,7 @@ class RateLimiter:
                     limit_req = _parse_int_header(headers, "x-ratelimit-limit-requests")
                     reset_req_s = _parse_duration_seconds(
                         headers.get("x-ratelimit-reset-requests"),
-                        now_ts=now,
+                        now_ts=now_wall,
                     )
                     is_daily_header = (
                         norm == "groq"
@@ -280,16 +296,29 @@ class RateLimiter:
                     else:
                         rem_rpm = generic_req
 
-                rem_tpm = _parse_int_header(
-                    headers,
-                    "x-ratelimit-remaining-tokens-minute",
-                    "x-ratelimit-remaining-tokens",
-                )
+                rem_tpm = _parse_int_header(headers, "x-ratelimit-remaining-tokens-minute")
                 rem_tpd = _parse_int_header(headers, "x-ratelimit-remaining-tokens-day")
-                if any(v is not None for v in (rem_rpm, rem_rpd, rem_tpm, rem_tpd)):
-                    self._header_overrides[norm] = (now, rem_rpm, rem_rpd, rem_tpm, rem_tpd)
+                generic_tok = _parse_int_header(headers, "x-ratelimit-remaining-tokens")
+                if generic_tok is not None and rem_tpm is None and rem_tpd is None:
+                    limit_tok = _parse_int_header(headers, "x-ratelimit-limit-tokens")
+                    reset_tok_s = _parse_duration_seconds(
+                        headers.get("x-ratelimit-reset-tokens"),
+                        now_ts=now_wall,
+                    )
+                    is_daily_tok = (
+                        (reset_tok_s is not None and reset_tok_s > 120.0)
+                        or (limit_tok is not None and limit_tok > lim.tpm * 2)
+                        or generic_tok > lim.tpm
+                    )
+                    if is_daily_tok:
+                        rem_tpd = generic_tok
+                    else:
+                        rem_tpm = generic_tok
 
-        today = _utc_day_str(now)
+                if any(v is not None for v in (rem_rpm, rem_rpd, rem_tpm, rem_tpd)):
+                    self._header_overrides[norm] = (now_mono, rem_rpm, rem_rpd, rem_tpm, rem_tpd)
+
+        today = _utc_day_str(now_wall)
         try:
             with self._file_lock:
                 data = self._read_usage_disk(today)
@@ -306,10 +335,10 @@ class RateLimiter:
                 self._write_usage_disk(data)
                 fresh_sig = self._stat_sig()
                 providers_copy = dict(data.get("providers", {}))
-            with self._mem_lock:
-                self._daily_cache_day = today
-                self._daily_cache_sig = fresh_sig
-                self._daily_cache_providers = providers_copy
+                with self._mem_lock:
+                    self._daily_cache_day = today
+                    self._daily_cache_sig = fresh_sig
+                    self._daily_cache_providers = providers_copy
         except Exception as exc:
             logger.warning("Failed to update shared usage.json: %s", exc)
 

@@ -40,6 +40,8 @@ class TranscriptResult:
     model: str = ""
     ms: float = 0.0
     audio_seconds: float = 0.0
+    input_tokens: int = 0
+    output_tokens: int = 0
     headers: dict[str, str] = field(default_factory=dict)
 
 

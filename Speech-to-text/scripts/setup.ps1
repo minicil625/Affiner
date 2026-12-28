@@ -42,6 +42,10 @@ if ($WithLocalSTT) {
     uv sync --extra dev
     Write-Host "      Tip: Pass -WithLocalSTT (or run 'uv sync --extra local-stt') to install offline faster-whisper." -ForegroundColor Gray
 }
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[!] 'uv sync' failed (exit $LASTEXITCODE)." -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 
 # 2. Download pinned Silero VAD v5.1.2 ONNX model (~2.3 MB, MIT license, no PyTorch)
 $ModelsDir = Join-Path $ProjectRoot "models"
@@ -89,8 +93,8 @@ $Providers = @(
 
 foreach ($p in $Providers) {
     $id = $p.Id
-    $existing = uv run python -c "from promptcore.secrets import get; k = get('$id'); print('FOUND' if k else 'NONE')" 2>$null
-    if ($existing -eq "FOUND") {
+    $existing = uv run python -c "import sys; from promptcore.secrets import get; k = get(sys.argv[1]); print('FOUND' if k else 'NONE')" $id 2>$null
+    if ($LASTEXITCODE -eq 0 -and $existing -eq "FOUND") {
         $promptMsg = "  - $($p.Name) [Key already stored - press Enter to keep, or paste new]"
     } else {
         $promptMsg = "  - $($p.Name) ($($p.Url)) [Paste key or Enter to skip]"
@@ -104,7 +108,10 @@ foreach ($p in $Providers) {
         [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
     }
     if (-not [string]::IsNullOrWhiteSpace($plainKey)) {
-        $plainKey.Trim() | uv run python -c "import sys; from promptcore.secrets import set_key; ok = set_key(sys.argv[1], sys.stdin.read().strip()); print('    Saved to keyring.' if ok else '    Failed to save.')" $id
+        $plainKey.Trim() | uv run python -c "import sys; from promptcore.secrets import set_key; ok = set_key(sys.argv[1], sys.stdin.read().strip()); print('    Saved to keyring.' if ok else '    Failed to save.'); sys.exit(0 if ok else 1)" $id
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "    [!] Failed to save API key for $id (exit $LASTEXITCODE)." -ForegroundColor Yellow
+        }
     }
 }
 

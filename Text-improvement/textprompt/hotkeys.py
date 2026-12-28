@@ -7,7 +7,6 @@ Consumes the shortcut at the OS level with 0% idle CPU.
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import logging
 import threading
 import time
@@ -15,6 +14,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from promptcore.desktop.win32_hotkeys import (
+    HotkeyEntry,
+    create_pynput_hotkey_listener,
+    post_quit_to_thread,
+    run_win32_hotkey_loop,
+)
 from promptcore.desktop.win32_keys import (
     IS_WINDOWS,
     MOD_ALT,
@@ -28,7 +33,6 @@ from promptcore.desktop.win32_keys import (
     shortcut_to_win32_modifiers_and_vk,
 )
 from promptcore.desktop.win32_keys import check_altgr_conflicts as _shared_check_altgr_conflicts
-
 from textprompt.config import HotkeysConfig
 
 logger = logging.getLogger(__name__)
@@ -77,6 +81,7 @@ class HotkeyManager:
 
         self._paused = False
         self._desired_running = False
+        self._running = False
         self._stop_event = threading.Event()
         self._loop_ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -103,7 +108,7 @@ class HotkeyManager:
                 self._start_listener()
         logger.info("Global hotkeys %s.", "paused" if paused else "resumed")
 
-    def _action_table(self) -> list[tuple[int, str, str | None, str]]:
+    def _action_table(self) -> list[HotkeyEntry]:
         return [
             (1, "run_active", None, self.hotkeys_cfg.run_active),
             (2, "mode_1", "clean_only", self.hotkeys_cfg.mode_1),
@@ -124,10 +129,11 @@ class HotkeyManager:
 
     def _start_listener(self) -> None:
         with self._lock:
-            if self._paused:
+            if self._paused or self._running:
                 return
             if self._thread is not None and self._thread.is_alive():
                 return
+            self._running = True
             self._stop_event.clear()
             self._loop_ready.clear()
             self._thread_id = None
@@ -139,37 +145,31 @@ class HotkeyManager:
             self._thread.start()
 
     def _stop_listener_only(self) -> None:
-        self._stop_event.set()
         with self._lock:
+            self._stop_event.set()
+            self._running = False
             thread = self._thread
+            pynput_listener = self._pynput_listener
+            self._pynput_listener = None
         if IS_WINDOWS:
             # Wait briefly for message queue initialization so PostThreadMessageW never races startup
             if thread is not None and thread.is_alive():
                 self._loop_ready.wait(timeout=0.5)
-            tid = self._thread_id
-            if tid is not None:
-                with contextlib.suppress(Exception):
-                    from ctypes import wintypes
-
-                    user32 = ctypes.WinDLL("user32", use_last_error=True)
-                    user32.PostThreadMessageW.argtypes = [
-                        wintypes.DWORD,
-                        wintypes.UINT,
-                        wintypes.WPARAM,
-                        wintypes.LPARAM,
-                    ]
-                    user32.PostThreadMessageW.restype = wintypes.BOOL
-                    user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
-        if self._pynput_listener is not None:
+            post_quit_to_thread(self._thread_id)
+        if pynput_listener is not None:
             with contextlib.suppress(Exception):
-                self._pynput_listener.stop()
-            self._pynput_listener = None
+                pynput_listener.stop()
         if thread is not None:
             thread.join(timeout=1.5)
         with self._lock:
+            late_listener = self._pynput_listener
+            self._pynput_listener = None
             if self._thread is thread:
                 self._thread = None
                 self._thread_id = None
+        if late_listener is not None:
+            with contextlib.suppress(Exception):
+                late_listener.stop()
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -193,52 +193,16 @@ class HotkeyManager:
             if should_start:
                 self._start_listener()
 
-    def _run_loop(self) -> None:
-        if not IS_WINDOWS:
-            self._loop_ready.set()
-            self._start_pynput_fallback(self._action_table())
-            return
+    def _on_registration_conflicts(self, failed_entries: list[HotkeyEntry]) -> None:
+        failed_names = ", ".join(f"{s} ({a})" for _, a, _, s in failed_entries)
+        warn_msg = f"Shortcut conflict on {failed_names}; using fallback listener"
+        logger.warning(warn_msg)
+        if self.on_warning:
+            with contextlib.suppress(Exception):
+                self.on_warning(warn_msg)
+        self._start_pynput_fallback(failed_entries)
 
-        from ctypes import wintypes
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetCurrentThreadId.argtypes = []
-        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-
-        self._thread_id = int(kernel32.GetCurrentThreadId())
-        # Force message queue creation before signaling `_loop_ready` so PostThreadMessageW always succeeds
-        msg = wintypes.MSG()
-        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
-        self._loop_ready.set()
-
-        if self._stop_event.is_set():
-            return
-
-        registered_ids: dict[int, tuple[str, str | None]] = {}
-        failed_entries: list[tuple[int, str, str | None, str]] = []
-
-        for hk_id, action, mode, shortcut_str in self._action_table():
-            try:
-                win_mods, vk = shortcut_to_win32_modifiers_and_vk(shortcut_str)
-                ok = bool(user32.RegisterHotKey(None, hk_id, win_mods, vk))
-                if ok:
-                    registered_ids[hk_id] = (action, mode)
-                    logger.debug("Registered Win32 hotkey #%d (%s -> %s)", hk_id, shortcut_str, action)
-                else:
-                    failed_entries.append((hk_id, action, mode, shortcut_str))
-            except Exception as exc:
-                logger.warning("Invalid shortcut %r for %s: %s", shortcut_str, action, exc)
-
-        if failed_entries:
-            failed_names = ", ".join(f"{s} ({a})" for _, a, _, s in failed_entries)
-            warn_msg = f"Shortcut conflict on {failed_names}; using fallback listener"
-            logger.warning(warn_msg)
-            if self.on_warning:
-                with contextlib.suppress(Exception):
-                    self.on_warning(warn_msg)
-            self._start_pynput_fallback(failed_entries)
-
+    def _warn_altgr_if_needed(self) -> None:
         altgr_conflicts = check_altgr_conflicts(self.hotkeys_cfg)
         if altgr_conflicts:
             altgr_msg = (
@@ -250,38 +214,41 @@ class HotkeyManager:
                 with contextlib.suppress(Exception):
                     self.on_warning("AltGr layout detected — check hotkeys in config.yaml")
 
+    def _run_loop(self) -> None:
+        if not IS_WINDOWS:
+            self._loop_ready.set()
+            if not self._stop_event.is_set():
+                self._start_pynput_fallback(self._action_table())
+            return
+
+        def _on_ready(tid: int) -> None:
+            self._thread_id = tid
+            self._loop_ready.set()
+
+        run_win32_hotkey_loop(
+            entries=self._action_table(),
+            stop_event=self._stop_event,
+            on_thread_ready=_on_ready,
+            on_hotkey=self._dispatch,
+            on_conflicts=self._on_registration_conflicts,
+            on_after_register=self._warn_altgr_if_needed,
+        )
+
+    def _start_pynput_fallback(self, entries: list[HotkeyEntry]) -> None:
         try:
-            while not self._stop_event.is_set():
-                ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-                if ret <= 0 or msg.message == WM_QUIT:
-                    break
-                if msg.message == WM_HOTKEY:
-                    hk_id = int(msg.wParam)
-                    target = registered_ids.get(hk_id)
-                    if target is not None:
-                        self._dispatch(target[0], target[1])
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-        finally:
-            for hk_id in registered_ids:
+            listener = create_pynput_hotkey_listener(entries, self._dispatch)
+            if listener is None:
+                return
+            prev_listener: Any = None
+            with self._lock:
+                if self._stop_event.is_set() or self._paused or not self._running:
+                    return
+                prev_listener = self._pynput_listener
+                self._pynput_listener = listener
+                listener.start()
+            if prev_listener is not None:
                 with contextlib.suppress(Exception):
-                    user32.UnregisterHotKey(None, hk_id)
-
-    def _start_pynput_fallback(self, entries: list[tuple[int, str, str | None, str]]) -> None:
-        try:
-            from functools import partial
-
-            from pynput import keyboard
-
-            mapping: dict[str, Callable[[], None]] = {}
-            for _, action, mode, shortcut_str in entries:
-                pynput_str = shortcut_to_pynput_format(shortcut_str)
-                mapping[pynput_str] = partial(self._dispatch, action, mode)
-
-            if mapping:
-                self._pynput_listener = keyboard.GlobalHotKeys(mapping)
-                self._pynput_listener.daemon = True
-                self._pynput_listener.start()
+                    prev_listener.stop()
         except Exception as exc:
             logger.error("Failed to start pynput fallback listener: %s", exc)
 

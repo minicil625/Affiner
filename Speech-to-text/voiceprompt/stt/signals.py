@@ -13,7 +13,6 @@ import re
 from typing import Final
 
 from promptcore.signals import FastPathSignals
-
 from voiceprompt.stt.base import TranscriptResult
 
 # Spoken / mis-heard phonetic patterns that should trigger LLM refinement in Mode 1
@@ -45,15 +44,27 @@ def compute_stt_signals(
     word_count = len(words)
     low_conf_count = 0
 
-    if result.word_confidences:
-        for wc in result.word_confidences:
-            if wc.probability < low_confidence_prob:
-                low_conf_count += 1
-    elif result.segments:
+    word_low_count = sum(1 for wc in result.word_confidences if wc.probability < low_confidence_prob)
+    seg_low_count = 0
+    if result.segments:
         for seg in result.segments:
             if seg.avg_logprob < low_confidence_logprob:
                 seg_words = re.findall(r"\S+", seg.text)
-                low_conf_count += max(1, len(seg_words))
+                seg_low_count += max(1, len(seg_words))
+
+    if result.word_confidences and result.segments:
+        # Mixed incremental backends (e.g. Groq segment logprobs + local word probs) have
+        # word_confidences for only a subset of segments; combine both signals rather than
+        # dropping Groq's avg_logprob when word_confidences is non-empty.
+        total_seg_words = sum(len(re.findall(r"\S+", s.text)) for s in result.segments)
+        if len(result.word_confidences) < total_seg_words:
+            low_conf_count += word_low_count + seg_low_count
+        else:
+            low_conf_count += max(word_low_count, seg_low_count)
+    elif result.word_confidences:
+        low_conf_count += word_low_count
+    elif result.segments:
+        low_conf_count += seg_low_count
 
     # Also count split phonetic mis-hearings so >= 80% of mis-heard tech utterances hit the LLM
     misheard_matches = _MISHEARD_TECH_PATTERNS.findall(result.text)

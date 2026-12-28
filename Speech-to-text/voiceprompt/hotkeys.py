@@ -11,7 +11,6 @@ using Win32 `RegisterHotKey` + `pynput` (Task 1.6, Task 3.4).
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import logging
 import threading
 import time
@@ -19,6 +18,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
+from promptcore.desktop.win32_hotkeys import (
+    HotkeyEntry,
+    create_pynput_hotkey_listener,
+    post_quit_to_thread,
+    run_win32_hotkey_loop,
+)
 from promptcore.desktop.win32_keys import (
     IS_WINDOWS,
     MOD_ALT,
@@ -43,7 +48,6 @@ from promptcore.desktop.win32_keys import (
     shortcut_to_win32_modifiers_and_vk,
 )
 from promptcore.desktop.win32_keys import check_altgr_conflicts as _shared_check_altgr_conflicts
-
 from voiceprompt.config import HotkeysConfig
 
 logger = logging.getLogger(__name__)
@@ -56,6 +60,7 @@ class HotkeyEvent:
     action: str          # "ptt_start" | "ptt_stop" | "ptt_cancel" | "toggle" | "mode_1" | "mode_2" | "mode_3" | "cycle_mode" | "rerun_last"
     mode: str | None     # "clean_only" | "clean_plus_improved" | "structured_json" | None
     timestamp: float
+    generation: int = 0
 
 
 def check_altgr_conflicts(hotkeys_cfg: HotkeysConfig) -> list[str]:
@@ -91,6 +96,7 @@ class VoiceHotkeyManager:
 
         self._paused = False
         self._desired_running = False
+        self._running = False
         self._stop_event = threading.Event()
         self._loop_ready = threading.Event()
         self._thread: threading.Thread | None = None
@@ -101,16 +107,35 @@ class VoiceHotkeyManager:
         self._lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
 
-        # PTT state machine
+        # PTT state machine (monotonic generation prevents out-of-order start/stop races)
         self._ptt_combo_down = False
         self._ptt_recording_started = False
         self._ptt_cancelled_by_extra_key = False
         self._ptt_one_shot_mode: str | None = None
         self._ptt_timer: threading.Timer | None = None
+        self._ptt_generation: int = 0
+        self._active_ptt_gen: int = 0
 
     @property
     def paused(self) -> bool:
         return self._paused
+
+    def is_ptt_generation_active(self, generation: int) -> bool:
+        """Return True only if `generation` is still the active, uncancelled PTT recording."""
+        with self._lock:
+            return (
+                generation > 0
+                and self._active_ptt_gen == generation
+                and self._ptt_recording_started
+                and not self._paused
+            )
+
+    def _force_dispatch_ptt_cancel(self, reason: str) -> None:
+        event = HotkeyEvent(action="ptt_cancel", mode=None, timestamp=time.perf_counter())
+        try:
+            self.on_trigger(event)
+        except Exception as exc:
+            logger.error("Error cancelling PTT on %s: %s", reason, exc)
 
     def set_paused(self, paused: bool) -> None:
         should_cancel = False
@@ -128,23 +153,21 @@ class VoiceHotkeyManager:
                         should_cancel = True
                     self._ptt_combo_down = False
                     self._ptt_recording_started = False
+                    self._active_ptt_gen = 0
                     self._ptt_cancelled_by_extra_key = False
                     self._ptt_one_shot_mode = None
             if paused:
                 # Unregister Win32 hotkeys & stop PTT listeners so foreground apps receive shortcuts while paused
-                self._stop_listeners_only()
+                if self._stop_listeners_only():
+                    should_cancel = True
             elif should_start:
                 self._start_listeners()
         logger.info("Global hotkeys %s.", "paused" if paused else "resumed")
         if should_cancel:
             # Force-dispatch ptt_cancel so an in-progress PTT recording never wedges when paused mid-hold
-            event = HotkeyEvent(action="ptt_cancel", mode=None, timestamp=time.perf_counter())
-            try:
-                self.on_trigger(event)
-            except Exception as exc:
-                logger.error("Error cancelling PTT on pause: %s", exc)
+            self._force_dispatch_ptt_cancel("pause")
 
-    def _action_table(self) -> list[tuple[int, str, str | None, str]]:
+    def _action_table(self) -> list[HotkeyEntry]:
         return [
             (1, "toggle", None, self.hotkeys_cfg.toggle),
             (2, "mode_1", "clean_only", self.hotkeys_cfg.mode_1),
@@ -154,10 +177,15 @@ class VoiceHotkeyManager:
             (6, "rerun_last", None, self.hotkeys_cfg.rerun_last),
         ]
 
-    def _dispatch(self, action: str, mode: str | None) -> None:
+    def _dispatch(self, action: str, mode: str | None, generation: int = 0) -> None:
         if self._paused:
             return
-        event = HotkeyEvent(action=action, mode=mode, timestamp=time.perf_counter())
+        event = HotkeyEvent(
+            action=action,
+            mode=mode,
+            timestamp=time.perf_counter(),
+            generation=generation,
+        )
         try:
             self.on_trigger(event)
         except Exception as exc:
@@ -165,10 +193,11 @@ class VoiceHotkeyManager:
 
     def _start_listeners(self) -> None:
         with self._lock:
-            if self._paused:
+            if self._paused or self._running:
                 return
             if self._thread is not None and self._thread.is_alive():
                 return
+            self._running = True
             self._stop_event.clear()
             self._loop_ready.clear()
             self._thread_id = None
@@ -180,47 +209,44 @@ class VoiceHotkeyManager:
             )
             self._thread.start()
 
-    def _stop_listeners_only(self) -> None:
-        self._stop_event.set()
+    def _stop_listeners_only(self) -> bool:
         with self._lock:
+            self._stop_event.set()
+            self._running = False
             if self._ptt_timer is not None:
                 self._ptt_timer.cancel()
                 self._ptt_timer = None
+            was_recording = self._ptt_recording_started
             self._ptt_combo_down = False
             self._ptt_recording_started = False
+            self._active_ptt_gen = 0
             self._ptt_cancelled_by_extra_key = False
             self._ptt_one_shot_mode = None
             thread = self._thread
+            listeners = (self._pynput_hotkeys, self._ptt_kb_listener, self._ptt_mouse_listener)
+            self._pynput_hotkeys = None
+            self._ptt_kb_listener = None
+            self._ptt_mouse_listener = None
         if IS_WINDOWS:
             if thread is not None and thread.is_alive():
                 self._loop_ready.wait(timeout=0.5)
-            tid = self._thread_id
-            if tid is not None:
-                with contextlib.suppress(Exception):
-                    from ctypes import wintypes
-
-                    user32 = ctypes.WinDLL("user32", use_last_error=True)
-                    user32.PostThreadMessageW.argtypes = [
-                        wintypes.DWORD,
-                        wintypes.UINT,
-                        wintypes.WPARAM,
-                        wintypes.LPARAM,
-                    ]
-                    user32.PostThreadMessageW.restype = wintypes.BOOL
-                    user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
-        for listener in (self._pynput_hotkeys, self._ptt_kb_listener, self._ptt_mouse_listener):
+            post_quit_to_thread(self._thread_id)
+        for listener in listeners:
             if listener is not None:
                 with contextlib.suppress(Exception):
                     listener.stop()
-        self._pynput_hotkeys = None
-        self._ptt_kb_listener = None
-        self._ptt_mouse_listener = None
         if thread is not None:
             thread.join(timeout=1.5)
         with self._lock:
+            late_hotkeys = self._pynput_hotkeys
+            self._pynput_hotkeys = None
             if self._thread is thread:
                 self._thread = None
                 self._thread_id = None
+        if late_hotkeys is not None:
+            with contextlib.suppress(Exception):
+                late_hotkeys.stop()
+        return was_recording
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -232,24 +258,30 @@ class VoiceHotkeyManager:
         with self._lifecycle_lock:
             with self._lock:
                 self._desired_running = False
-            self._stop_listeners_only()
+            was_recording = self._stop_listeners_only()
+        if was_recording:
+            self._force_dispatch_ptt_cancel("stop")
 
     def reload(self, new_cfg: HotkeysConfig) -> None:
         """Re-register shortcuts when `config.yaml` is hot-reloaded."""
         with self._lifecycle_lock:
-            self._stop_listeners_only()
+            was_recording = self._stop_listeners_only()
             self.hotkeys_cfg = new_cfg
             with self._lock:
                 should_start = self._desired_running and not self._paused
             if should_start:
                 self._start_listeners()
+        if was_recording:
+            self._force_dispatch_ptt_cancel("reload")
 
     def _is_shift_held(self) -> bool:
         return is_key_pressed(VK_SHIFT) or is_key_pressed(VK_LSHIFT) or is_key_pressed(VK_RSHIFT)
 
-    def _on_ptt_hold_confirmed(self) -> None:
+    def _on_ptt_hold_confirmed(self, expected_gen: int | None = None) -> None:
         should_mask_win = False
         with self._lock:
+            if expected_gen is not None and expected_gen != self._ptt_generation:
+                return
             if (
                 self._paused
                 or not self._ptt_combo_down
@@ -257,7 +289,12 @@ class VoiceHotkeyManager:
                 or self._ptt_recording_started
             ):
                 return
+            gen = self._ptt_generation if expected_gen is None else expected_gen
+            if gen <= 0:
+                self._ptt_generation += 1
+                gen = self._ptt_generation
             self._ptt_recording_started = True
+            self._active_ptt_gen = gen
             mode = self._ptt_one_shot_mode
             if "win" in self.hotkeys_cfg.push_to_talk.lower():
                 should_mask_win = True
@@ -265,7 +302,10 @@ class VoiceHotkeyManager:
             # Inject neutral mask key (0xE8) while Win is still physically held down so
             # releasing Win later will not open the Windows Start menu.
             send_start_menu_mask_key()
-        self._dispatch("ptt_start", mode)
+        with self._lock:
+            if self._active_ptt_gen != gen or not self._ptt_recording_started or self._paused:
+                return
+        self._dispatch("ptt_start", mode, generation=gen)
 
     def handle_ptt_combo_state(
         self,
@@ -283,6 +323,7 @@ class VoiceHotkeyManager:
         """
         dispatch_action: str | None = None
         dispatch_mode: str | None = None
+        dispatch_gen: int = 0
 
         with self._lock:
             if self._paused:
@@ -293,17 +334,22 @@ class VoiceHotkeyManager:
                     self._ptt_timer.cancel()
                     self._ptt_timer = None
                 if self._ptt_recording_started:
+                    dispatch_gen = self._active_ptt_gen
+                    self._active_ptt_gen = 0
                     self._ptt_recording_started = False
                     dispatch_action = "ptt_cancel"
             elif combo_active and not self._ptt_combo_down:
                 self._ptt_combo_down = True
                 self._ptt_cancelled_by_extra_key = False
                 self._ptt_recording_started = False
+                self._ptt_generation += 1
+                gen = self._ptt_generation
+                self._active_ptt_gen = 0
                 one_shot_mod = self.hotkeys_cfg.one_shot_json_modifier.strip().lower()
                 self._ptt_one_shot_mode = "structured_json" if (one_shot_mod == "shift" and shift_held) else None
                 if self._ptt_timer is not None:
                     self._ptt_timer.cancel()
-                t = threading.Timer(PTT_HOLD_DELAY_S, self._on_ptt_hold_confirmed)
+                t = threading.Timer(PTT_HOLD_DELAY_S, self._on_ptt_hold_confirmed, args=(gen,))
                 t.daemon = True
                 t.start()
                 self._ptt_timer = t
@@ -313,6 +359,8 @@ class VoiceHotkeyManager:
                     self._ptt_timer.cancel()
                     self._ptt_timer = None
                 if self._ptt_recording_started and not self._ptt_cancelled_by_extra_key:
+                    dispatch_gen = self._active_ptt_gen
+                    self._active_ptt_gen = 0
                     self._ptt_recording_started = False
                     dispatch_action = "ptt_stop"
                     dispatch_mode = self._ptt_one_shot_mode
@@ -320,7 +368,7 @@ class VoiceHotkeyManager:
                 self._ptt_cancelled_by_extra_key = False
 
         if dispatch_action is not None:
-            self._dispatch(dispatch_action, dispatch_mode)
+            self._dispatch(dispatch_action, dispatch_mode, generation=dispatch_gen)
 
     def _start_ptt_listener(self) -> None:
         ptt_mode = self.hotkeys_cfg.push_to_talk.strip().lower()
@@ -421,51 +469,16 @@ class VoiceHotkeyManager:
 
         return _on_press, _on_release
 
-    def _run_loop(self) -> None:
-        if not IS_WINDOWS:
-            self._loop_ready.set()
-            self._start_pynput_fallback(self._action_table())
-            return
+    def _on_registration_conflicts(self, failed_entries: list[HotkeyEntry]) -> None:
+        failed_names = ", ".join(f"{s} ({a})" for _, a, _, s in failed_entries)
+        warn_msg = f"Shortcut conflict on {failed_names}; using fallback listener"
+        logger.warning(warn_msg)
+        if self.on_warning:
+            with contextlib.suppress(Exception):
+                self.on_warning(warn_msg)
+        self._start_pynput_fallback(failed_entries)
 
-        from ctypes import wintypes
-
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.GetCurrentThreadId.argtypes = []
-        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-
-        self._thread_id = int(kernel32.GetCurrentThreadId())
-        msg = wintypes.MSG()
-        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
-        self._loop_ready.set()
-
-        if self._stop_event.is_set():
-            return
-
-        registered_ids: dict[int, tuple[str, str | None]] = {}
-        failed_entries: list[tuple[int, str, str | None, str]] = []
-
-        for hk_id, action, mode, shortcut_str in self._action_table():
-            try:
-                win_mods, vk = shortcut_to_win32_modifiers_and_vk(shortcut_str)
-                ok = bool(user32.RegisterHotKey(None, hk_id, win_mods, vk))
-                if ok:
-                    registered_ids[hk_id] = (action, mode)
-                    logger.debug("Registered Win32 hotkey #%d (%s -> %s)", hk_id, shortcut_str, action)
-                else:
-                    failed_entries.append((hk_id, action, mode, shortcut_str))
-            except Exception as exc:
-                logger.warning("Invalid shortcut %r for %s: %s", shortcut_str, action, exc)
-
-        if failed_entries:
-            failed_names = ", ".join(f"{s} ({a})" for _, a, _, s in failed_entries)
-            warn_msg = f"Shortcut conflict on {failed_names}; using fallback listener"
-            logger.warning(warn_msg)
-            if self.on_warning:
-                with contextlib.suppress(Exception):
-                    self.on_warning(warn_msg)
-            self._start_pynput_fallback(failed_entries)
-
+    def _warn_altgr_if_needed(self) -> None:
         altgr_conflicts = check_altgr_conflicts(self.hotkeys_cfg)
         if altgr_conflicts:
             logger.warning("AltGr conflict detected on shortcuts: %s", altgr_conflicts)
@@ -473,38 +486,41 @@ class VoiceHotkeyManager:
                 with contextlib.suppress(Exception):
                     self.on_warning("AltGr layout detected — check hotkeys in config.yaml")
 
+    def _run_loop(self) -> None:
+        if not IS_WINDOWS:
+            self._loop_ready.set()
+            if not self._stop_event.is_set():
+                self._start_pynput_fallback(self._action_table())
+            return
+
+        def _on_ready(tid: int) -> None:
+            self._thread_id = tid
+            self._loop_ready.set()
+
+        run_win32_hotkey_loop(
+            entries=self._action_table(),
+            stop_event=self._stop_event,
+            on_thread_ready=_on_ready,
+            on_hotkey=self._dispatch,
+            on_conflicts=self._on_registration_conflicts,
+            on_after_register=self._warn_altgr_if_needed,
+        )
+
+    def _start_pynput_fallback(self, entries: list[HotkeyEntry]) -> None:
         try:
-            while not self._stop_event.is_set():
-                ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
-                if ret <= 0 or msg.message == WM_QUIT:
-                    break
-                if msg.message == WM_HOTKEY:
-                    hk_id = int(msg.wParam)
-                    target = registered_ids.get(hk_id)
-                    if target is not None:
-                        self._dispatch(target[0], target[1])
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-        finally:
-            for hk_id in registered_ids:
+            listener = create_pynput_hotkey_listener(entries, self._dispatch)
+            if listener is None:
+                return
+            prev_listener: Any = None
+            with self._lock:
+                if self._stop_event.is_set() or self._paused or not self._running:
+                    return
+                prev_listener = self._pynput_hotkeys
+                self._pynput_hotkeys = listener
+                listener.start()
+            if prev_listener is not None:
                 with contextlib.suppress(Exception):
-                    user32.UnregisterHotKey(None, hk_id)
-
-    def _start_pynput_fallback(self, entries: list[tuple[int, str, str | None, str]]) -> None:
-        try:
-            from functools import partial
-
-            from pynput import keyboard
-
-            mapping: dict[str, Callable[[], None]] = {}
-            for _, action, mode, shortcut_str in entries:
-                pynput_str = shortcut_to_pynput_format(shortcut_str)
-                mapping[pynput_str] = partial(self._dispatch, action, mode)
-
-            if mapping:
-                self._pynput_hotkeys = keyboard.GlobalHotKeys(mapping)
-                self._pynput_hotkeys.daemon = True
-                self._pynput_hotkeys.start()
+                    prev_listener.stop()
         except Exception as exc:
             logger.error("Failed to start pynput fallback listener: %s", exc)
 

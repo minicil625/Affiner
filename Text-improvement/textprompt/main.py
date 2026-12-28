@@ -22,12 +22,12 @@ from typing import Final
 from promptcore.desktop.runtime import KeyRedactingFormatter
 from promptcore.desktop.runtime import SingleInstanceLock as _SharedSingleInstanceLock
 from promptcore.desktop.runtime import setup_logging as _shared_setup_logging
+from promptcore.desktop.win32_process import cancel_pending_clipboard_restore
 from promptcore.prompt_engine import ProcessResult, PromptEngine
 from promptcore.prompts.builder import ModeName
 from promptcore.rules.shorthand import load_shorthand_file
 from promptcore.secrets import clear_cache as clear_secret_cache
 from promptcore.vocab import Vocabulary
-
 from textprompt.config import (
     AppSettings,
     ConfigWatcher,
@@ -85,7 +85,13 @@ class TextPromptOrchestrator:
     tray state, overlay pill, and live config hot-reload.
     """
 
-    def __init__(self, project_dir: Path | None = None, *, cli_notices_stderr: bool = False) -> None:
+    def __init__(
+        self,
+        project_dir: Path | None = None,
+        *,
+        cli_notices_stderr: bool = False,
+        lazy_typo_load: bool = True,
+    ) -> None:
         self.project_dir = project_dir or get_user_config_dir()
         self._cli_notices_stderr = cli_notices_stderr
         self.config_path = self.project_dir / "config.yaml"
@@ -96,6 +102,7 @@ class TextPromptOrchestrator:
         self.settings: AppSettings = load_app_settings(self.config_path)
         self.active_mode: ModeName = self.settings.modes.default
         self._last_telemetry: dict[str, str] = {}
+        self._telemetry_lock = threading.Lock()
         self._reload_lock = threading.Lock()
 
         self.overlay = StatusOverlay(enabled=self.settings.ui.overlay)
@@ -113,7 +120,7 @@ class TextPromptOrchestrator:
             vocab=vocab,
             shorthand_keys=shorthand_keys,
             enabled=self.settings.typo.enabled,
-            lazy_load=True,
+            lazy_load=lazy_typo_load,
             pickle_cache_path=pickle_cache,
         )
 
@@ -134,6 +141,8 @@ class TextPromptOrchestrator:
         self._stop_lock = threading.Lock()
         self._stopping = False
         self._stop_event = threading.Event()
+        self._shutdown_done = threading.Event()
+        self._worker_thread: threading.Thread | None = None
 
         self.hotkeys = HotkeyManager(
             hotkeys_cfg=self.settings.hotkeys,
@@ -143,7 +152,7 @@ class TextPromptOrchestrator:
         self.tray = TrayApp(
             get_active_mode=lambda: self.active_mode,
             set_active_mode=self.set_active_mode,
-            get_last_telemetry=lambda: dict(self._last_telemetry),
+            get_last_telemetry=self._get_last_telemetry_snapshot,
             get_daily_usage=self.engine.router.rate_limiter.get_daily_summary,
             get_privacy_flags=lambda: (
                 self.settings.privacy.allow_cloud_text,
@@ -168,6 +177,10 @@ class TextPromptOrchestrator:
             on_file_changed=self._on_watched_file_changed,
         )
 
+    def _get_last_telemetry_snapshot(self) -> dict[str, str]:
+        with self._telemetry_lock:
+            return dict(self._last_telemetry)
+
     def _on_vocabulary_word_added(self, word: str) -> None:
         self.watcher.suppress_file("vocabulary.txt")
         self.reload_all()
@@ -182,25 +195,35 @@ class TextPromptOrchestrator:
     def set_active_mode(self, mode: str) -> None:
         if mode not in MODE_LABELS:
             return
-        self.active_mode = mode  # type: ignore[assignment]
-        self.settings.modes.default = self.active_mode
-        self.watcher.suppress_file("config.yaml")
-        save_config_field(self.config_path, "modes", "default", self.active_mode)
-        self.sounds.play_mode_switch(self.active_mode)
-        self.overlay.show_toast(MODE_LABELS[self.active_mode], duration_ms=1100, color="#3b82f6")
-        logger.info("Active mode switched to: %s", self.active_mode)
+        with self._reload_lock:
+            self.active_mode = mode
+            self.settings.modes.default = self.active_mode
+            self.watcher.suppress_file("config.yaml")
+            save_config_field(self.config_path, "modes", "default", self.active_mode)
+            active = self.active_mode
+        self.sounds.play_mode_switch(active)
+        self.overlay.show_toast(MODE_LABELS[active], duration_ms=1100, color="#3b82f6")
+        logger.info("Active mode switched to: %s", active)
 
     def cycle_active_mode(self) -> ModeName:
-        idx = MODE_CYCLE_ORDER.index(self.active_mode)
-        next_mode = MODE_CYCLE_ORDER[(idx + 1) % len(MODE_CYCLE_ORDER)]
-        self.set_active_mode(next_mode)
+        with self._reload_lock:
+            idx = MODE_CYCLE_ORDER.index(self.active_mode)
+            next_mode = MODE_CYCLE_ORDER[(idx + 1) % len(MODE_CYCLE_ORDER)]
+            self.active_mode = next_mode
+            self.settings.modes.default = next_mode
+            self.watcher.suppress_file("config.yaml")
+            save_config_field(self.config_path, "modes", "default", next_mode)
+        self.sounds.play_mode_switch(next_mode)
+        self.overlay.show_toast(MODE_LABELS[next_mode], duration_ms=1100, color="#3b82f6")
+        logger.info("Active mode switched to: %s", next_mode)
         return next_mode
 
     def _toggle_allow_cloud(self) -> None:
-        new_val = not self.settings.privacy.allow_cloud_text
-        self.settings.privacy.allow_cloud_text = new_val
-        self.watcher.suppress_file("config.yaml")
-        save_config_field(self.config_path, "privacy", "allow_cloud_text", new_val)
+        with self._reload_lock:
+            new_val = not self.settings.privacy.allow_cloud_text
+            self.settings.privacy.allow_cloud_text = new_val
+            self.watcher.suppress_file("config.yaml")
+            save_config_field(self.config_path, "privacy", "allow_cloud_text", new_val)
         self.tray.set_state("idle" if new_val else "offline")
         self._notify_user(
             "Cloud LLMs enabled" if new_val else "Local rules-only mode active",
@@ -208,10 +231,11 @@ class TextPromptOrchestrator:
         )
 
     def _toggle_exclude_training(self) -> None:
-        new_val = not self.settings.privacy.exclude_training_providers
-        self.settings.privacy.exclude_training_providers = new_val
-        self.watcher.suppress_file("config.yaml")
-        save_config_field(self.config_path, "privacy", "exclude_training_providers", new_val)
+        with self._reload_lock:
+            new_val = not self.settings.privacy.exclude_training_providers
+            self.settings.privacy.exclude_training_providers = new_val
+            self.watcher.suppress_file("config.yaml")
+            save_config_field(self.config_path, "privacy", "exclude_training_providers", new_val)
         self._notify_user(
             "Excluded training providers" if new_val else "All enabled providers allowed",
             color="#3b82f6",
@@ -229,6 +253,7 @@ class TextPromptOrchestrator:
             new_settings = load_app_settings(
                 self.config_path,
                 on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
+                fallback=self.settings,
             )
             old_hotkeys = self.settings.hotkeys
             old_default_mode = self.settings.modes.default
@@ -248,6 +273,7 @@ class TextPromptOrchestrator:
             shorthand_map = load_shorthand_file(self.shorthand_path)
             self.engine.pipeline.vocab = vocab
             self.engine.pipeline.shorthand_map = shorthand_map
+            self.engine.pipeline.sentence_punctuation = new_settings.modes.sentence_punctuation
             self.typo_engine.set_enabled(
                 new_settings.typo.enabled,
                 extra_dictionaries=new_settings.typo.extra_dictionaries,
@@ -353,6 +379,9 @@ class TextPromptOrchestrator:
                 mode=mode,
                 local_only=cap.local_only,
             )
+        except Exception:
+            restore_clipboard(cap.backup)
+            raise
         finally:
             self.overlay.hide_progress()
 
@@ -368,13 +397,14 @@ class TextPromptOrchestrator:
             settings=settings_snap,
             on_notice=self._notify_user,
             sync_restore=sync_restore,
+            local_only=cap.local_only,
         )
 
         if pasted_ok:
             if not cap.local_only:
                 orig_for_undo = (
                     f"{cap.text}\n"
-                    if getattr(cap, "had_trailing_newline", False) and not cap.text.endswith("\n")
+                    if getattr(cap, "had_trailing_newline", False)
                     else cap.text
                 )
                 self.undo_mgr.record(
@@ -400,9 +430,10 @@ class TextPromptOrchestrator:
         llm_s = proc_res.timings.get("llm_s", 0.0)
         paste_s = paste_ms / 1000.0
 
-        self._last_telemetry[mode] = (
-            f"{proc_res.provider}/{proc_res.model} ({proc_res.path}, {total_s * 1000:.0f} ms)"
-        )
+        with self._telemetry_lock:
+            self._last_telemetry[mode] = (
+                f"{proc_res.provider}/{proc_res.model} ({proc_res.path}, {total_s * 1000:.0f} ms)"
+            )
 
         # Exact Task 1.4 per-trigger timing log
         logger.info(
@@ -480,11 +511,12 @@ class TextPromptOrchestrator:
             threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
 
         worker = threading.Thread(target=self._worker_loop, daemon=True, name="capture-worker")
+        self._worker_thread = worker
         worker.start()
 
         try:
-            while not self._stop_event.is_set():
-                time.sleep(0.25)
+            while not self._shutdown_done.wait(timeout=0.5):
+                pass
         except KeyboardInterrupt:
             logger.info("KeyboardInterrupt received; shutting down.")
         finally:
@@ -496,17 +528,25 @@ class TextPromptOrchestrator:
                 return
             self._stopping = True
         try:
+            # Signal worker loop to stop dequeuing new jobs BEFORE closing routers/clients
+            self._stop_event.set()
             self.hotkeys.stop()
             self._ui_executor.shutdown(wait=False, cancel_futures=True)
+            worker = self._worker_thread
+            if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+                worker.join(timeout=2.0)
+            # Flush any pending delayed clipboard restore so quitting right after paste never loses clipboard
+            pending_backup = cancel_pending_clipboard_restore()
+            if pending_backup is not None:
+                restore_clipboard(pending_backup)
             self.watcher.stop()
             self.overlay.stop()
             self.tray.stop()
-            self.engine.router.close()
-            self.engine.conn_manager.close_all()
+            self.engine.close()
             logger.info("TextPrompt AI stopped cleanly.")
         finally:
             # Signal main loop to exit AFTER teardown finishes so daemon tray thread isn't killed mid-stop
-            self._stop_event.set()
+            self._shutdown_done.set()
 
 
 def main() -> int:
@@ -524,10 +564,13 @@ def main() -> int:
         return 1
 
     try:
-        app = TextPromptOrchestrator(cli_notices_stderr=bool(args.once))
+        app = TextPromptOrchestrator(
+            cli_notices_stderr=bool(args.once),
+            lazy_typo_load=not bool(args.once),
+        )
         if args.once:
             try:
-                app.handle_trigger_once(args.once, sync_restore=True)  # type: ignore[arg-type]
+                app.handle_trigger_once(args.once, sync_restore=True)
             finally:
                 app.stop()
             return 0

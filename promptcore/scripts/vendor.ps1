@@ -24,6 +24,11 @@ if (Test-Path $VendorDest) {
 New-Item -ItemType Directory -Path $VendorDest -Force | Out-Null
 
 Copy-Item -Path (Join-Path $PromptCoreRoot "pyproject.toml") -Destination $VendorDest
+# Strip monorepo-only relative ruff extend path so vendored copies work standalone
+$VendoredPyproject = Join-Path $VendorDest "pyproject.toml"
+$PyprojectContent = Get-Content -Path $VendoredPyproject -Raw
+$PyprojectContent = [regex]::Replace($PyprojectContent, "(?ms)\r?\n\[tool\.ruff\]\r?\nextend\s*=\s*""\.\./ruff\.toml""\r?\n?", "`n")
+Set-Content -Path $VendoredPyproject -Value $PyprojectContent -Encoding UTF8
 Copy-Item -Path (Join-Path $PromptCoreRoot "README.md") -Destination $VendorDest -ErrorAction SilentlyContinue
 Copy-Item -Path (Join-Path $PromptCoreRoot "promptcore") -Destination (Join-Path $VendorDest "promptcore") -Recurse
 

@@ -6,24 +6,25 @@ Extends `promptcore.config.CoreSettings` with VoicePrompt-specific sections (`ho
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
-from promptcore.config import CoreSettings, deep_merge, get_appdata_dir, load_yaml_dict
+from pydantic import BaseModel, Field
+
+from promptcore.config import CoreSettings, get_appdata_dir
 from promptcore.desktop.config_io import ConfigWatcher as _SharedConfigWatcher
 from promptcore.desktop.config_io import format_yaml_scalar as _format_yaml_scalar
 from promptcore.desktop.config_io import (
     get_app_appdata_dir,
+    is_app_excluded,
+    load_merged_settings,
     resolve_user_config_dir,
 )
 from promptcore.desktop.config_io import get_bundled_resource_dir as _get_bundled_resource_dir
 from promptcore.desktop.config_io import save_config_field as _shared_save_config_field
-from pydantic import BaseModel, Field, ValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -127,10 +128,7 @@ class AppSettings(CoreSettings):
     ui: UIConfig = Field(default_factory=UIConfig)
 
     def is_app_excluded(self, process_name: str) -> bool:
-        if not process_name:
-            return False
-        low = process_name.strip().lower()
-        return any(app.strip().lower() == low for app in self.privacy.excluded_apps)
+        return is_app_excluded(process_name, self.privacy.excluded_apps)
 
 
 def get_voiceprompt_appdata_dir() -> Path:
@@ -154,39 +152,35 @@ def get_user_config_dir() -> Path:
     return resolve_user_config_dir(get_project_root(), "VoicePrompt", _DEFAULT_USER_FILES)
 
 
+def _fail_closed_settings(settings: AppSettings) -> None:
+    settings.privacy.allow_cloud_text = False
+    settings.stt.allow_cloud_audio = False
+
+
 def load_app_settings(
     config_path: Path | str | None = None,
     providers_override_path: Path | str | None = None,
     on_error: Callable[[str], None] | None = None,
+    *,
+    fallback: AppSettings | None = None,
 ) -> AppSettings:
     """
     Load `AppSettings` by merging:
       1. Built-in defaults
       2. `%APPDATA%\\PromptCore\\providers.yaml`
       3. User `config.yaml`
-    Falls back to defaults if YAML syntax or schema validation fails.
+    On YAML/validation error: keeps `fallback` if provided (hot-reload), or fails closed
+    with both cloud audio and cloud text disabled on cold startup.
     """
     cfg_file = Path(config_path) if config_path else (get_user_config_dir() / "config.yaml")
-    prov_file = (
-        Path(providers_override_path)
-        if providers_override_path
-        else (get_appdata_dir() / "providers.yaml")
+    return load_merged_settings(
+        AppSettings,
+        cfg_file,
+        providers_override_path=providers_override_path,
+        on_error=on_error,
+        fallback=fallback,
+        fail_closed=_fail_closed_settings,
     )
-
-    try:
-        merged: dict[str, Any] = {}
-        if prov_file.exists():
-            merged = deep_merge(merged, load_yaml_dict(prov_file))
-        if cfg_file.exists():
-            merged = deep_merge(merged, load_yaml_dict(cfg_file))
-        return AppSettings.model_validate(merged)
-    except (yaml.YAMLError, ValidationError, OSError) as exc:
-        msg = f"Invalid config.yaml ({exc}); falling back to default settings."
-        logger.error(msg)
-        if on_error:
-            with contextlib.suppress(Exception):
-                on_error("Config error; using defaults")
-        return AppSettings()
 
 
 def save_config_field(

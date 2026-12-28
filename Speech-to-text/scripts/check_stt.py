@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from promptcore.secrets import get as get_secret
 
+from promptcore.secrets import get as get_secret
 from voiceprompt.config import AppSettings, load_app_settings
 from voiceprompt.stt.gemini_audio import GeminiAudioBackend
 from voiceprompt.stt.groq_whisper import GroqWhisperBackend
@@ -79,34 +79,43 @@ def check_and_benchmark_stt(
         print("[-] local_light   : Skipped (faster-whisper not installed; run 'uv sync --extra local-stt')")
 
     rows: list[dict[str, Any]] = []
-    for name, backend in backends:
-        latencies: list[float] = []
-        last_headers: dict[str, str] = {}
-        for label, clip in clips.items():
-            try:
-                res = backend.transcribe(clip, vocab_prompt="FastAPI, PostgreSQL, Pydantic, kubectl")
-                latencies.append(res.ms)
-                if res.headers:
-                    last_headers.update(res.headers)
-                print(f"    -> {name:<12} [{label}]: {res.ms:.0f} ms | transcript={res.text!r}")
-            except Exception as exc:
-                print(f"    [!] {name:<12} [{label}] failed: {exc}")
+    try:
+        for name, backend in backends:
+            latencies: list[float] = []
+            last_headers: dict[str, str] = {}
+            for label, clip in clips.items():
+                try:
+                    res = backend.transcribe(clip, vocab_prompt="FastAPI, PostgreSQL, Pydantic, kubectl")
+                    latencies.append(res.ms)
+                    if res.headers:
+                        last_headers.update(res.headers)
+                    print(f"    -> {name:<12} [{label}]: {res.ms:.0f} ms | transcript={res.text!r}")
+                except Exception as exc:
+                    print(f"    [!] {name:<12} [{label}] failed: {exc}")
 
-        if latencies:
-            p50 = statistics.median(latencies)
-            p95 = _percentile(latencies, 95.0)
-            rem_req = last_headers.get("x-ratelimit-remaining-requests", "n/a")
-            rem_sec = last_headers.get("x-ratelimit-remaining-audio-seconds", "n/a")
-            rows.append(
-                {
-                    "backend": name,
-                    "model": getattr(backend, "model", getattr(backend, "model_name", "")),
-                    "p50_ms": round(p50, 1),
-                    "p95_ms": round(p95, 1),
-                    "rem_requests": rem_req,
-                    "rem_audio_seconds": rem_sec,
-                }
-            )
+            if latencies:
+                p50 = statistics.median(latencies)
+                p95 = _percentile(latencies, 95.0)
+                rem_req = last_headers.get("x-ratelimit-remaining-requests", "n/a")
+                rem_sec = last_headers.get("x-ratelimit-remaining-audio-seconds", "n/a")
+                rows.append(
+                    {
+                        "backend": name,
+                        "model": getattr(backend, "model", getattr(backend, "model_name", "")),
+                        "p50_ms": round(p50, 1),
+                        "p95_ms": round(p95, 1),
+                        "rem_requests": rem_req,
+                        "rem_audio_seconds": rem_sec,
+                    }
+                )
+    finally:
+        for _, backend in backends:
+            close_fn = getattr(backend, "close", None)
+            if callable(close_fn):
+                close_fn()
+            conn_mgr = getattr(backend, "conn_manager", None)
+            if conn_mgr is not None and hasattr(conn_mgr, "close_all"):
+                conn_mgr.close_all()
 
     md_path = output_md_path or Path("stt_benchmark_results.md")
     lines = [

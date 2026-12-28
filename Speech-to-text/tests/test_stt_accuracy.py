@@ -11,7 +11,6 @@ import re
 from pathlib import Path
 
 from promptcore.rules.pipeline import RulePipeline
-
 from voiceprompt.stt.base import SegmentInfo, TranscriptResult
 from voiceprompt.stt.guards import apply_stt_guards
 

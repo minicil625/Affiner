@@ -11,6 +11,7 @@ Coordinates:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -195,7 +196,10 @@ class PromptEngine:
             input_type=input_type,
             sentence_punctuation=self.settings.modes.sentence_punctuation,
         )
-        self.conn_manager = ConnectionManager()
+        backend_conn_mgr = getattr(backend, "conn_manager", None)
+        self.conn_manager = (
+            backend_conn_mgr if isinstance(backend_conn_mgr, ConnectionManager) else ConnectionManager()
+        )
         self.backend = backend or OpenAICompatibleBackend(conn_manager=self.conn_manager)
         self.router = LLMRouter(
             settings=self.settings,
@@ -205,16 +209,50 @@ class PromptEngine:
         )
         self.cache = PromptCache(capacity=256)
 
+    def close(self) -> None:
+        """Shut down the LLM router, backend, and pooled HTTP clients cleanly."""
+        self.router.close()
+        self.conn_manager.close_all()
+
+    def __enter__(self) -> PromptEngine:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def _settings_fingerprint(self) -> str:
         m = self.settings.modes
+        schema_setting = self.settings.schemas.structured_json
+        schema_mtime = 0
+        if schema_setting and schema_setting != "default":
+            schema_path = Path(schema_setting)
+            with contextlib.suppress(OSError):
+                if schema_path.exists():
+                    schema_mtime = schema_path.stat().st_mtime_ns
+        prov_sig = ",".join(
+            f"{name}:{int(cfg.enabled)}:{cfg.models.fast}/{cfg.models.quality}"
+            for name, cfg in sorted(self.settings.providers.items())
+        )
+        r = self.settings.routing
+        route_sig = ",".join(
+            (
+                f"clean_only={'>'.join(r.clean_only.chain)}",
+                f"clean_plus_improved={'>'.join(r.clean_plus_improved.chain)}",
+                f"structured_json={'>'.join(r.structured_json.chain)}",
+            )
+        )
         return "|".join(
             (
                 str(m.fast_path),
                 str(m.fast_path_strictness),
                 str(m.sentence_punctuation),
                 str(m.wrap_json_fence),
-                str(self.settings.schemas.structured_json),
+                str(schema_setting),
+                str(schema_mtime),
+                str(self.settings.privacy.allow_cloud_text),
                 str(self.settings.privacy.exclude_training_providers),
+                prov_sig,
+                route_sig,
             )
         )
 
@@ -288,12 +326,15 @@ class PromptEngine:
                 )
 
         # 2. Run deterministic rule pipeline + optional SymSpell typo_hook
+        # Defer fuzzy vocab.hints() when local-only or Mode 1 fast-path may handle the request locally.
+        need_hints_now = cloud_allowed and not (active_mode == "clean_only" and self.settings.modes.fast_path)
         t_rules0 = time.perf_counter()
         pipe_res: PipelineResult = self.pipeline.run(
             text,
             input_type=self.input_type,
             sentence_punctuation=self.settings.modes.sentence_punctuation,
             typo_hook=self.typo_hook,
+            compute_vocab_hints=need_hints_now,
         )
         if extra_signals is not None:
             pipe_res.signals = pipe_res.signals.merge(extra_signals)
@@ -359,6 +400,9 @@ class PromptEngine:
                 model="-",
                 timings={"rules_s": round(rules_s, 4), "llm_s": 0.0, "total_s": round(total_s, 4)},
             )
+
+        if not pipe_res.vocab_hints:
+            pipe_res.vocab_hints = self.pipeline.compute_vocab_hints(pipe_res.masked_text, pipe_res.spans)
 
         t_llm0 = time.perf_counter()
         system_prompt = build_system_prompt("clean_only", self.input_type)
@@ -544,14 +588,15 @@ class PromptEngine:
                 return False
             if is_answering_prefix(parsed.enhanced):
                 return False
-            # Reject empty `clean` when the LLM was explicitly asked to clean the text
-            if not fast_clean_ok and not parsed.clean.strip():
+            # Reject empty or answering-prefix `clean` when the LLM was asked to clean the text
+            clean_stripped = parsed.clean.strip()
+            if not fast_clean_ok and (not clean_stripped or is_answering_prefix(clean_stripped)):
                 return False
             # Verify no unknown placeholders were hallucinated
             for m in PLACEHOLDER_RE.findall(parsed.enhanced):
                 if int(m) >= len(pipe_res.spans):
                     return False
-            return not (parsed.clean and not verify(parsed.clean, pipe_res.spans))
+            return not (clean_stripped and not verify(parsed.clean, pipe_res.spans))
 
         try:
             llm_res = self.router.route(
@@ -608,9 +653,13 @@ class PromptEngine:
         t_start: float,
     ) -> ProcessResult:
         t_llm0 = time.perf_counter()
-        system_prompt = build_system_prompt("structured_json", self.input_type)
         schema_setting = self.settings.schemas.structured_json
         schema, is_custom_schema = load_custom_schema_with_flag(schema_setting)
+        system_prompt = build_system_prompt(
+            "structured_json",
+            self.input_type,
+            include_examples=not is_custom_schema,
+        )
         if is_custom_schema:
             system_prompt = (
                 f"{system_prompt}\n"
@@ -638,9 +687,11 @@ class PromptEngine:
                             raise ValueError(f"Required field '{req_key}' must not be empty")
                 return unmasked_data
 
-            model_obj = StructuredPrompt.model_validate(unmasked_data)
+            model_obj: StructuredPrompt = StructuredPrompt.model_validate(unmasked_data)
             if not model_obj.goal or not model_obj.goal.strip():
                 raise ValueError("StructuredPrompt 'goal' field must not be empty")
+            if is_answering_prefix(model_obj.goal):
+                raise ValueError("StructuredPrompt 'goal' contains a conversational answering prefix")
             return model_obj
 
         last_validation_err: str | None = None

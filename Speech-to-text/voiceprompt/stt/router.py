@@ -12,10 +12,10 @@ import time
 from collections.abc import Callable
 
 import numpy as np
+
 from promptcore.config import ProviderLimits
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.rate_limiter import RateLimiter
-
 from voiceprompt.config import AppSettings
 from voiceprompt.stt.base import (
     STTAuthError,
@@ -278,7 +278,13 @@ class STTRouter:
             try:
                 raw_res = backend.transcribe(audio, vocab_prompt=vocab_prompt, sample_rate=sample_rate)
                 if name in ("groq", "gemini"):
-                    est_tokens = max(10, int(len(raw_res.text) // 4) + 15)
+                    default_in = (
+                        max(32, round(raw_res.audio_seconds * 32.0) + 20)
+                        if name == "gemini"
+                        else max(10, int(len(raw_res.text) // 4) + 15)
+                    )
+                    in_tok = raw_res.input_tokens if raw_res.input_tokens > 0 else default_in
+                    out_tok = raw_res.output_tokens if raw_res.output_tokens > 0 else 0
                     # Record Groq Whisper under "groq_stt" without passing audio headers into the
                     # LLM "groq" bucket (Whisper has a ~2,000 RPD quota separate from Groq LLM's 14,400 RPD).
                     quota_key = "groq_stt" if name == "groq" else name
@@ -286,8 +292,8 @@ class STTRouter:
                     self.rate_limiter.record_usage(
                         provider=quota_key,
                         model=raw_res.model or name,
-                        input_tokens=est_tokens,
-                        output_tokens=0,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
                         headers=header_sync,
                     )
                 if idx > 0 and self.on_notice:

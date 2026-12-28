@@ -278,15 +278,18 @@ def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str
     return shared + specific
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=32)
 def build_system_prompt(
     mode: ModeName,
     input_type: InputType = "typed",
     clean_already_done: bool = False,
+    include_examples: bool = True,
 ) -> str:
     """
     Assemble the static system prompt for `(mode, input_type)` (§4.9).
     Cached so the exact same string bytes are sent on every request.
+    Set `include_examples=False` for custom Mode 3 JSON schemas so default
+    `StructuredPrompt` few-shots do not conflict with user-supplied fields.
     """
     base_md = (_PROMPTS_DIR / "system_base.md").read_text(encoding="utf-8").strip()
     mode_md = (_PROMPTS_DIR / f"{mode}.md").read_text(encoding="utf-8").strip()
@@ -297,12 +300,15 @@ def build_system_prompt(
             'You may leave `"clean"` empty (`""`) and focus on generating `"enhanced"`.'
         )
 
-    examples = _get_few_shots(mode, input_type)
-    example_lines = ["FEW-SHOT EXAMPLES:"]
-    for idx, (u_ex, a_ex) in enumerate(examples, start=1):
-        example_lines.append(f"Example {idx} User:\n{u_ex}\nExample {idx} Assistant:\n{a_ex}")
+    sections = [base_md, _CONTEXT_LINE[input_type], mode_md]
+    if include_examples:
+        examples = _get_few_shots(mode, input_type)
+        example_lines = ["FEW-SHOT EXAMPLES:"]
+        for idx, (u_ex, a_ex) in enumerate(examples, start=1):
+            example_lines.append(f"Example {idx} User:\n{u_ex}\nExample {idx} Assistant:\n{a_ex}")
+        sections.append("\n\n".join(example_lines))
 
-    return "\n\n".join([base_md, _CONTEXT_LINE[input_type], mode_md, "\n\n".join(example_lines)])
+    return "\n\n".join(sections)
 
 
 def build_user_message(

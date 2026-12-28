@@ -11,18 +11,16 @@ Icon states:
 
 from __future__ import annotations
 
-import contextlib
 import logging
-import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-from PIL import Image, ImageDraw
-from promptcore.desktop.dialogs import open_file_in_os
+from PIL import Image
+
 from promptcore.desktop.dialogs import prompt_add_vocabulary_word as _shared_prompt_add_vocab
 from promptcore.desktop.dialogs import prompt_manage_api_keys as _shared_prompt_manage_keys
-
+from promptcore.desktop.tray import BaseTrayApp, draw_badge_icon
 from voiceprompt.wizard import (
     is_start_with_windows_enabled,
     run_first_run_wizard_if_needed,
@@ -38,34 +36,22 @@ _STATE_COLORS: dict[TrayState, tuple[str, str]] = {
     "recording": ("#dc2626", "#f87171"),   # bright red fill (recording mic)
     "processing": ("#f59e0b", "#fbbf24"),  # amber fill (transcribing / refining)
     "done": ("#10b981", "#34d399"),        # green flash on paste
-    "error": ("#ef4444", "#fca5a5"),       # red error
+    "error": ("#ef4444", "#fca5a5"),       # red error with white 'X'
     "offline": ("#3f3f46", "#3b82f6"),     # dark fill with bright blue outline (local/rules only)
 }
 
 
 def create_tray_icon_image(state: TrayState = "idle", size: int = 64) -> Image.Image:
-    """Render a crisp 64x64 rounded badge icon with a 'V' monogram and status color."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+    """Render a crisp 64x64 rounded badge icon with a 'V' monogram (or 'X' on error) and status color."""
     fill_hex, border_hex = _STATE_COLORS.get(state, _STATE_COLORS["idle"])
-
-    pad = 4
-    draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=14,
-        fill=fill_hex,
-        outline=border_hex,
-        width=5 if state == "offline" else 3,
+    return draw_badge_icon(
+        fill_hex,
+        border_hex,
+        monogram="V",
+        size=size,
+        border_width=5 if state == "offline" else 3,
+        x_mark=(state == "error"),
     )
-    # Draw crisp white 'V' / mic emblem
-    cx = size // 2
-    top_y = int(size * 0.25)
-    bot_y = int(size * 0.74)
-    left_x = int(size * 0.28)
-    right_x = int(size * 0.72)
-    draw.line([(left_x, top_y), (cx, bot_y)], fill="#ffffff", width=6)
-    draw.line([(right_x, top_y), (cx, bot_y)], fill="#ffffff", width=6)
-    return img
 
 
 def prompt_add_vocabulary_word(
@@ -97,7 +83,7 @@ def prompt_manage_api_keys(
     )
 
 
-class TrayApp:
+class TrayApp(BaseTrayApp[TrayState]):
     """System tray icon and menu controller for VoicePrompt AI (Task 5.2)."""
 
     def __init__(
@@ -126,6 +112,8 @@ class TrayApp:
         before_vocab_write: Callable[[], None] | None = None,
         before_config_write: Callable[[], None] | None = None,
         get_idle_state: Callable[[], TrayState] | None = None,
+        pause_recorder: Callable[[], None] | None = None,
+        resume_recorder: Callable[[], None] | None = None,
     ) -> None:
         self.get_active_mode = get_active_mode
         self.set_active_mode = set_active_mode
@@ -145,50 +133,24 @@ class TrayApp:
         self.config_path = config_path
         self.vocab_path = vocab_path
         self.log_path = log_path
-        self.ui_runner = ui_runner
         self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
         self.before_vocab_write = before_vocab_write
         self.before_config_write = before_config_write
-        self.get_idle_state = get_idle_state or (
+        self.pause_recorder = pause_recorder
+        self.resume_recorder = resume_recorder
+
+        idle_fn = get_idle_state or (
             lambda: "offline" if (not self.get_privacy_flags()[0] and not self.get_privacy_flags()[1]) else "idle"
         )
+        super().__init__(
+            icon_name="VoicePromptAI",
+            icon_title="VoicePrompt AI (Cloud Free-Tier Edition)",
+            get_idle_state=idle_fn,
+            ui_runner=ui_runner,
+        )
 
-        self._icon: Any = None
-        self._state: TrayState = self.get_idle_state()
-        self._state_lock = threading.Lock()
-        self._flash_timer: threading.Timer | None = None
-        self._thread: threading.Thread | None = None
-
-    def set_state(self, state: TrayState, flash_back_ms: int | None = None) -> None:
-        with self._state_lock:
-            if self._flash_timer is not None:
-                self._flash_timer.cancel()
-                self._flash_timer = None
-            self._state = state
-            icon = self._icon
-            if flash_back_ms is not None:
-                timer_ref: list[threading.Timer | None] = [None]
-
-                def _revert(expected_state: TrayState = state) -> None:
-                    with self._state_lock:
-                        if self._flash_timer is not timer_ref[0] or self._state != expected_state:
-                            return
-                        self._flash_timer = None
-                        next_state = self.get_idle_state()
-                        self._state = next_state
-                        cur_icon = self._icon
-                    if cur_icon is not None:
-                        with contextlib.suppress(Exception):
-                            cur_icon.icon = create_tray_icon_image(next_state)
-
-                t = threading.Timer(flash_back_ms / 1000.0, _revert)
-                t.daemon = True
-                timer_ref[0] = t
-                self._flash_timer = t
-                t.start()
-        if icon is not None:
-            with contextlib.suppress(Exception):
-                icon.icon = create_tray_icon_image(state)
+    def _create_icon_image(self, state: TrayState) -> Image.Image:
+        return create_tray_icon_image(state)
 
     def _open_setup_wizard(self) -> None:
         def _launch(root: Any = None) -> None:
@@ -199,12 +161,11 @@ class TrayApp:
                 on_saved=self.on_reload,
                 before_config_write=self.before_config_write,
                 wait=False,
+                pause_recorder=self.pause_recorder,
+                resume_recorder=self.resume_recorder,
             )
 
-        if self.ui_runner:
-            self.ui_runner(_launch)
-        else:
-            threading.Thread(target=_launch, daemon=True).start()
+        self._run_on_ui_or_thread(_launch, thread_name="voiceprompt-wizard")
 
     def _build_menu(self) -> Any:
         from pystray import Menu, MenuItem
@@ -303,7 +264,10 @@ class TrayApp:
                 "Add Word to Vocabulary…",
                 lambda _i, _m: prompt_add_vocabulary_word(
                     self.vocab_path,
-                    self.on_vocab_added,
+                    lambda word: self._run_in_background(
+                        lambda: self.on_vocab_added(word),
+                        thread_name="voiceprompt-vocab-reload",
+                    ),
                     ui_runner=self.ui_runner,
                     before_write=self.before_vocab_write,
                 ),
@@ -311,7 +275,7 @@ class TrayApp:
             MenuItem(
                 "Manage API Keys…",
                 lambda _i, _m: prompt_manage_api_keys(
-                    lambda _: self.on_reload(),
+                    lambda _: self._run_in_background(self.on_reload, thread_name="voiceprompt-key-reload"),
                     ui_runner=self.ui_runner,
                 ),
             ),
@@ -327,41 +291,9 @@ class TrayApp:
                 lambda _i, _m: set_start_with_windows(not is_start_with_windows_enabled()),
                 checked=lambda _: is_start_with_windows_enabled(),
             ),
-            MenuItem("Open config.yaml", lambda _i, _m: open_file_in_os(self.config_path)),
+            MenuItem("Open config.yaml", lambda _i, _m: self._open_path(self.config_path)),
             MenuItem("Reload Configuration", lambda _i, _m: self.on_reload()),
-            MenuItem("View Log", lambda _i, _m: open_file_in_os(self.log_path)),
+            MenuItem("View Log", lambda _i, _m: self._open_path(self.log_path)),
             Menu.SEPARATOR,
             MenuItem("Quit VoicePrompt AI", lambda _i, _m: self.on_quit()),
         )
-
-    def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-
-        def _run_tray() -> None:
-            try:
-                import pystray
-
-                self._icon = pystray.Icon(
-                    "VoicePromptAI",
-                    create_tray_icon_image(self._state),
-                    "VoicePrompt AI (Cloud Free-Tier Edition)",
-                    menu=self._build_menu(),
-                )
-                self._icon.run()
-            except Exception as exc:
-                logger.warning("System tray exited or unavailable: %s", exc)
-
-        self._thread = threading.Thread(target=_run_tray, daemon=True, name="pystray-thread")
-        self._thread.start()
-
-    def stop(self) -> None:
-        with self._state_lock:
-            if self._flash_timer is not None:
-                self._flash_timer.cancel()
-                self._flash_timer = None
-            icon = self._icon
-            self._icon = None
-        if icon is not None:
-            with contextlib.suppress(Exception):
-                icon.stop()

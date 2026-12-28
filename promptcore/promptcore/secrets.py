@@ -43,6 +43,7 @@ ENV_VAR_MAP: Final[dict[str, str]] = {
 _CACHE_LOCK = threading.Lock()
 # provider -> (secret_or_none, expires_at_monotonic_ts)
 _KEYRING_CACHE: dict[str, tuple[str | None, float]] = {}
+_CACHE_GENERATION: int = 0
 _IN_REDACT = threading.local()
 
 _BEARER_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
@@ -61,7 +62,9 @@ _RAW_KEY_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 
 def clear_cache() -> None:
     """Clear the in-memory keyring lookup cache (call after external key updates / reload)."""
+    global _CACHE_GENERATION
     with _CACHE_LOCK:
+        _CACHE_GENERATION += 1
         _KEYRING_CACHE.clear()
 
 
@@ -71,6 +74,7 @@ def _read_keyring_cached(norm_provider: str) -> str | None:
         cached = _KEYRING_CACHE.get(norm_provider)
         if cached is not None and now < cached[1]:
             return cached[0]
+        read_gen = _CACHE_GENERATION
 
     cached_val: str | None = None
     ttl = _CACHE_TTL_S
@@ -85,7 +89,13 @@ def _read_keyring_cached(norm_provider: str) -> str | None:
         ttl = _ERROR_CACHE_TTL_S
 
     with _CACHE_LOCK:
-        _KEYRING_CACHE[norm_provider] = (cached_val, now + ttl)
+        if read_gen == _CACHE_GENERATION:
+            _KEYRING_CACHE[norm_provider] = (cached_val, time.monotonic() + ttl)
+        else:
+            # A concurrent set_key/delete_key/clear_cache ran while reading; prefer fresh cache if present
+            fresh = _KEYRING_CACHE.get(norm_provider)
+            if fresh is not None and time.monotonic() < fresh[1]:
+                return fresh[0]
     return cached_val
 
 
@@ -112,6 +122,7 @@ def get(provider: str) -> str | None:
 
 def set_key(provider: str, api_key: str) -> bool:
     """Store an API key in the OS keyring under service 'PromptCore'."""
+    global _CACHE_GENERATION
     norm_provider = provider.strip().lower()
     cleaned_key = api_key.strip()
     if not cleaned_key:
@@ -119,6 +130,7 @@ def set_key(provider: str, api_key: str) -> bool:
     try:
         keyring.set_password(SERVICE_NAME, norm_provider, cleaned_key)
         with _CACHE_LOCK:
+            _CACHE_GENERATION += 1
             _KEYRING_CACHE[norm_provider] = (cleaned_key, time.monotonic() + _CACHE_TTL_S)
         return True
     except KeyringError as exc:
@@ -128,10 +140,12 @@ def set_key(provider: str, api_key: str) -> bool:
 
 def delete_key(provider: str) -> bool:
     """Remove a provider's API key from the OS keyring."""
+    global _CACHE_GENERATION
     norm_provider = provider.strip().lower()
     try:
         keyring.delete_password(SERVICE_NAME, norm_provider)
         with _CACHE_LOCK:
+            _CACHE_GENERATION += 1
             _KEYRING_CACHE[norm_provider] = (None, time.monotonic() + _CACHE_TTL_S)
         return True
     except KeyringError:

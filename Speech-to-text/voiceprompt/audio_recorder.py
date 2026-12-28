@@ -6,6 +6,7 @@ microphone disconnect or default-device change (Task 1.1, Task 1.4, Task 6.1).
 
 from __future__ import annotations
 
+import bisect
 import collections
 import contextlib
 import logging
@@ -45,6 +46,7 @@ class AudioRecorder:
             maxlen=self._pre_roll_blocks
         )
         self._active_frames: list[np.ndarray] = []
+        self._active_chunk_ends: list[int] = []
         self._total_recorded_samples: int = 0
         self._popped_any_prefix: bool = False
         self._recording = False
@@ -155,6 +157,8 @@ class AudioRecorder:
                 if remaining > 0:
                     clipped = arr[:remaining]
                     self._active_frames.append(clipped)
+                    prev_end = self._active_chunk_ends[-1] if self._active_chunk_ends else 0
+                    self._active_chunk_ends.append(prev_end + clipped.size)
                     self._total_recorded_samples += clipped.size
             else:
                 self._ring_buffer.append(arr)
@@ -180,7 +184,13 @@ class AudioRecorder:
             self._session_id += 1
             self._active_frames = list(self._ring_buffer)
             self._ring_buffer.clear()
-            self._total_recorded_samples = sum(chunk.size for chunk in self._active_frames)
+            ends: list[int] = []
+            running = 0
+            for chunk in self._active_frames:
+                running += chunk.size
+                ends.append(running)
+            self._active_chunk_ends = ends
+            self._total_recorded_samples = running
             self._popped_any_prefix = False
             self._recording = True
         return True
@@ -191,17 +201,49 @@ class AudioRecorder:
             self._session_id += 1
             self._recording = False
             self._active_frames.clear()
+            self._active_chunk_ends.clear()
             self._total_recorded_samples = 0
             self._popped_any_prefix = False
 
     def peek_active_audio(self, expected_session_id: int | None = None) -> np.ndarray:
-        """Return a copy of currently accumulated active recording samples for incremental VAD."""
+        """Return a copy of currently accumulated active recording samples without holding the lock during concat."""
         with self._lock:
             if not self._recording or not self._active_frames:
                 return np.zeros(0, dtype=np.float32)
             if expected_session_id is not None and self._session_id != expected_session_id:
                 return np.zeros(0, dtype=np.float32)
-            return np.concatenate(self._active_frames).astype(np.float32, copy=False)
+            frames = list(self._active_frames)
+        return np.concatenate(frames).astype(np.float32, copy=False)
+
+    def peek_active_slice(
+        self,
+        start_sample: int,
+        *,
+        expected_session_id: int | None = None,
+    ) -> tuple[np.ndarray, int]:
+        """
+        Return `(new_samples, total_active_samples)` starting from `start_sample` in `O(log N)`
+        lock hold time, concatenating only newly arrived chunks *outside* the PortAudio callback lock.
+        """
+        start = max(0, start_sample)
+        with self._lock:
+            if not self._recording or not self._active_frames:
+                return np.zeros(0, dtype=np.float32), 0
+            if expected_session_id is not None and self._session_id != expected_session_id:
+                return np.zeros(0, dtype=np.float32), 0
+            total = self._active_chunk_ends[-1]
+            if start >= total:
+                return np.zeros(0, dtype=np.float32), total
+            first_idx = bisect.bisect_right(self._active_chunk_ends, start)
+            chunk_start_offset = self._active_chunk_ends[first_idx - 1] if first_idx > 0 else 0
+            slice_frames = list(self._active_frames[first_idx:])
+        if not slice_frames:
+            return np.zeros(0, dtype=np.float32), total
+        combined = np.concatenate(slice_frames).astype(np.float32, copy=False)
+        trim_front = start - chunk_start_offset
+        if trim_front > 0:
+            combined = combined[trim_front:]
+        return combined, total
 
     def pop_prefix_samples(
         self,
@@ -227,10 +269,13 @@ class AudioRecorder:
             combined = np.concatenate(self._active_frames).astype(np.float32, copy=False)
             if num_samples >= combined.size:
                 self._active_frames = []
+                self._active_chunk_ends = []
                 prefix = combined
             else:
                 prefix = combined[:num_samples]
-                self._active_frames = [combined[num_samples:]]
+                tail = combined[num_samples:]
+                self._active_frames = [tail]
+                self._active_chunk_ends = [tail.size]
             if prefix.size > 0:
                 self._popped_any_prefix = True
             return prefix
@@ -251,6 +296,7 @@ class AudioRecorder:
             self._recording = False
             frames = self._active_frames
             self._active_frames = []
+            self._active_chunk_ends = []
             self._total_recorded_samples = 0
             popped_any = self._popped_any_prefix
             self._popped_any_prefix = False

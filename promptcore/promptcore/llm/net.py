@@ -20,6 +20,7 @@ from promptcore.secrets import get as get_secret
 logger = logging.getLogger(__name__)
 
 IDLE_REWARM_SECONDS: Final[float] = 240.0  # 4 minutes (§4.7)
+PREWARM_FAILURE_BACKOFF_SECONDS: Final[float] = 30.0
 
 
 class ConnectionManager:
@@ -32,11 +33,13 @@ class ConnectionManager:
         self._clients: dict[str, httpx.Client] = {}
         self._last_used: dict[str, float] = {}
         self._healthy: dict[str, bool] = {}
+        self._in_flight_prewarm: set[str] = set()
+        self._last_failed_warmup: dict[str, float] = {}
         self._lock = threading.Lock()
         self._key_getter = key_getter or get_secret
 
     def get_client(self, provider: str) -> httpx.Client:
-        """Return or create the persistent HTTP/2 client for `provider`."""
+        """Return or create the persistent HTTP/2 client for `provider` (without caching Authorization headers)."""
         norm = provider.strip().lower()
         with self._lock:
             client = self._clients.get(norm)
@@ -44,15 +47,13 @@ class ConnectionManager:
                 return client
 
             preset = get_preset(norm)
-            # Do not set a client-level Content-Type header here: httpx automatically sets
-            # application/json for json=... calls and multipart/form-data for files=... uploads.
+            # Do not set client-level Content-Type or Authorization headers here:
+            # httpx sets Content-Type per call, and backends pass fresh per-request Authorization
+            # so API key rotations take effect immediately without rebuilding clients.
             headers = {
                 "Accept": "application/json",
                 **preset.extra_headers,
             }
-            api_key = self._key_getter(norm)
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
 
             try:
                 client = httpx.Client(
@@ -79,6 +80,7 @@ class ConnectionManager:
         with self._lock:
             self._last_used[norm] = time.monotonic()
             self._healthy[norm] = True
+            self._last_failed_warmup.pop(norm, None)
 
     def is_idle(self, provider: str, threshold_s: float = IDLE_REWARM_SECONDS) -> bool:
         """Return True if the provider has never been warmed or has been idle > `threshold_s`."""
@@ -103,34 +105,57 @@ class ConnectionManager:
         try:
             client = self.get_client(norm)
             resp = client.get("/models", headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout_s)
-            ok = resp.status_code < 400
+            ok = bool(resp.status_code < 400)
+            now = time.monotonic()
             with self._lock:
-                self._last_used[norm] = time.monotonic()
                 self._healthy[norm] = ok
+                if ok:
+                    self._last_used[norm] = now
+                    self._last_failed_warmup.pop(norm, None)
+                else:
+                    self._last_failed_warmup[norm] = now
             return ok
         except Exception as exc:
             logger.debug("Warmup failed for %s: %s", norm, exc)
             with self._lock:
                 self._healthy[norm] = False
+                self._last_failed_warmup[norm] = time.monotonic()
             return False
 
     def prewarm_if_idle(self, provider: str, background: bool = True) -> None:
         """
         Called on hotkey/push-to-talk press (§4.7): warms the primary provider
-        if its connection hasn't been used in > 4 minutes.
+        if its connection hasn't been used in > 4 minutes, deduplicating in-flight
+        attempts and backing off for 30 s after warmup failures.
         """
-        if not self.is_idle(provider):
+        norm = provider.strip().lower()
+        if not self.is_idle(norm):
             return
+        now = time.monotonic()
+        with self._lock:
+            if norm in self._in_flight_prewarm:
+                return
+            last_fail = self._last_failed_warmup.get(norm)
+            if last_fail is not None and (now - last_fail) < PREWARM_FAILURE_BACKOFF_SECONDS:
+                return
+            self._in_flight_prewarm.add(norm)
+
+        def _run_warmup() -> None:
+            try:
+                self.warmup_provider(norm)
+            finally:
+                with self._lock:
+                    self._in_flight_prewarm.discard(norm)
+
         if background:
             t = threading.Thread(
-                target=self.warmup_provider,
-                args=(provider,),
+                target=_run_warmup,
                 daemon=True,
-                name=f"prewarm-{provider}",
+                name=f"prewarm-{norm}",
             )
             t.start()
         else:
-            self.warmup_provider(provider)
+            _run_warmup()
 
     def healthy(self, provider: str) -> bool:
         with self._lock:

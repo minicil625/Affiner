@@ -156,68 +156,53 @@ def _format_cased_words(style: str, words: list[str]) -> str:
     return " ".join(words)
 
 
-def convert_spoken_syntax(text: str) -> str:
-    """Convert spoken developer syntax into literal code/path/CLI tokens."""
-    if not text:
-        return text
+_INTERNAL_CASE_CONNECTORS: Final[frozenset[str]] = frozenset({"by"})
 
-    out = text
 
-    # 1. Casing directives ("camel case get user id", "camel case get user by id")
-    internal_connectors = {"by"}
+def _replace_case_directive(match: re.Match[str]) -> str:
+    style = match.group(1)
+    raw_words = match.group(2).split()
+    kept: list[str] = []
+    trailing: list[str] = []
+    for idx, w in enumerate(raw_words):
+        lw = w.lower()
+        if idx >= 2 and lw in _CASE_STOPWORDS:
+            if (
+                lw in _INTERNAL_CASE_CONNECTORS
+                and idx + 1 < len(raw_words)
+                and raw_words[idx + 1].lower() not in _CASE_STOPWORDS
+            ):
+                kept.append(w)
+                continue
+            trailing = raw_words[idx:]
+            break
+        kept.append(w)
+    if len(kept) < 2:
+        return match.group(0)
+    formatted = _format_cased_words(style, kept)
+    return f"{formatted} {' '.join(trailing)}" if trailing else formatted
 
-    def _case_replacer(match: re.Match[str]) -> str:
-        style = match.group(1)
-        raw_words = match.group(2).split()
-        kept: list[str] = []
-        trailing: list[str] = []
-        for idx, w in enumerate(raw_words):
-            lw = w.lower()
-            if idx >= 2 and lw in _CASE_STOPWORDS:
-                if (
-                    lw in internal_connectors
-                    and idx + 1 < len(raw_words)
-                    and raw_words[idx + 1].lower() not in _CASE_STOPWORDS
-                ):
-                    kept.append(w)
-                    continue
-                trailing = raw_words[idx:]
-                break
-            kept.append(w)
-        if len(kept) < 2:
-            return match.group(0)
-        formatted = _format_cased_words(style, kept)
-        if trailing:
-            return f"{formatted} {' '.join(trailing)}"
-        return formatted
 
-    out = _CASE_DIRECTIVE_RE.sub(_case_replacer, out)
-
-    # 2. Spoken filenames ("app dot py" -> "app.py")
-    out = _SPOKEN_FILE_RE.sub(lambda m: f"{m.group(1)}.{m.group(2).lower()}", out)
-
-    # 3. Spoken CLI flags ("double dash max tokens equals 200" -> "--max-tokens=200",
-    #    "double dash force" -> "--force", "dash b" -> "-b")
+def _replace_spoken_flags(text: str) -> str:
+    """Convert spoken CLI flags (`double dash force`, `dash b`, `double dash max tokens equals 200`)."""
     def _double_dash_equals_repl(match: re.Match[str]) -> str:
         p1 = match.group(1).lower()
         p2 = match.group(2)
         val = match.group(3)
-        if p2:
-            return f"--{p1}-{p2.lower()}={val}"
-        return f"--{p1}={val}"
+        return f"--{p1}-{p2.lower()}={val}" if p2 else f"--{p1}={val}"
 
     def _double_dash_repl(match: re.Match[str]) -> str:
         p1 = match.group(1).lower()
         p2 = match.group(2)
         if p1 in _PROSE_STOPWORDS and not p2:
             return match.group(0)
-        if p2:
-            return f"--{p1}-{p2.lower()}"
-        return f"--{p1}"
+        return f"--{p1}-{p2.lower()}" if p2 else f"--{p1}"
+
+    out = _DOUBLE_DASH_EQUALS_RE.sub(_double_dash_equals_repl, text)
+    out = _DOUBLE_DASH_RE.sub(_double_dash_repl, out)
 
     def _single_dash_repl(match: re.Match[str]) -> str:
         flag = match.group(1)
-        # Never turn prose like "a hyphen in the title" or "use hyphen key" into "-in"/"-key"
         if flag.lower() in _PROSE_STOPWORDS and len(flag) >= 2:
             return match.group(0)
         before = out[: match.start()].rstrip()
@@ -227,33 +212,50 @@ def convert_spoken_syntax(text: str) -> str:
                 return match.group(0)
         return f"-{flag}"
 
-    out = _DOUBLE_DASH_EQUALS_RE.sub(_double_dash_equals_repl, out)
-    out = _DOUBLE_DASH_RE.sub(_double_dash_repl, out)
-    out = _SINGLE_DASH_RE.sub(_single_dash_repl, out)
+    return _SINGLE_DASH_RE.sub(_single_dash_repl, out)
 
-    # 4. Spoken slash paths ("feature slash login" -> "feature/login")
-    def _slash_repl(match: re.Match[str]) -> str:
+
+def _replace_joined_tokens(text: str, pattern: re.Pattern[str], keyword: str, sep: str) -> str:
+    split_re = re.compile(rf"\s+{keyword}\s+", re.IGNORECASE)
+
+    def _repl(match: re.Match[str]) -> str:
         full = match.group(0)
-        parts = re.split(r"\s+slash\s+", full, flags=re.IGNORECASE)
+        parts = split_re.split(full)
         if any(p.lower() in _PROSE_STOPWORDS for p in parts):
             return full
-        return "/".join(parts)
+        return sep.join(parts)
 
-    out = _SPOKEN_SLASH_RE.sub(_slash_repl, out)
+    return pattern.sub(_repl, text)
 
-    # 5. Spoken underscores ("user underscore id" -> "user_id")
-    def _underscore_repl(match: re.Match[str]) -> str:
-        full = match.group(0)
-        parts = re.split(r"\s+underscore\s+", full, flags=re.IGNORECASE)
-        if any(p.lower() in _PROSE_STOPWORDS for p in parts):
-            return full
-        return "_".join(parts)
 
-    out = _SPOKEN_UNDERSCORE_RE.sub(_underscore_repl, out)
+def _is_standalone_cli_command(stripped: str) -> bool:
+    """Return True if `stripped` is a standalone CLI invocation, avoiding English prose like `go get the logs`."""
+    if stripped.startswith("`") or not _CLI_COMMAND_FULL_RE.match(stripped):
+        return False
+    tokens = stripped.split()
+    if len(tokens) >= 2 and tokens[0] == "go" and tokens[1] in ("get", "run", "build", "test", "install"):
+        args = tokens[2:]
+        if not args:
+            return tokens[1] in ("build", "test")
+        # Require at least one path/module/flag/version argument (e.g. `./...`, `github.com/a/b`, `-u`, `main.go`)
+        if not any(any(ch in arg for ch in ("/", ".", "-", "@")) for arg in args):
+            return False
+    return True
 
-    # 6. Wrap standalone CLI command in backticks (`git checkout -b feature/login`)
+
+def convert_spoken_syntax(text: str) -> str:
+    """Convert spoken developer syntax into literal code/path/CLI tokens."""
+    if not text:
+        return text
+
+    out = _CASE_DIRECTIVE_RE.sub(_replace_case_directive, text)
+    out = _SPOKEN_FILE_RE.sub(lambda m: f"{m.group(1)}.{m.group(2).lower()}", out)
+    out = _replace_spoken_flags(out)
+    out = _replace_joined_tokens(out, _SPOKEN_SLASH_RE, "slash", "/")
+    out = _replace_joined_tokens(out, _SPOKEN_UNDERSCORE_RE, "underscore", "_")
+
     stripped = out.strip()
-    if not stripped.startswith("`") and _CLI_COMMAND_FULL_RE.match(stripped):
+    if _is_standalone_cli_command(stripped):
         out = f"`{stripped}`"
 
     return out

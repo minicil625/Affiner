@@ -259,11 +259,17 @@ class VADProcessor:
 
             if is_speech[f_idx]:
                 if silence_run > 0:
-                    allowed_silence = (
-                        target_pause_frames if silence_run > max_pause_frames else silence_run
-                    )
                     sil_start_f = f_idx - silence_run
-                    for s_idx in range(sil_start_f, sil_start_f + allowed_silence):
+                    if silence_run > max_pause_frames:
+                        # Split compressed pause into post-speech decay and pre-onset pad
+                        # immediately before the next speech frame so plosives are not clipped.
+                        pre_onset_frames = min(pad_frames, max(1, target_pause_frames // 2))
+                        post_offset_frames = max(0, target_pause_frames - pre_onset_frames)
+                        kept_indices = list(range(sil_start_f, sil_start_f + post_offset_frames))
+                        kept_indices.extend(range(f_idx - pre_onset_frames, f_idx))
+                    else:
+                        kept_indices = list(range(sil_start_f, f_idx))
+                    for s_idx in kept_indices:
                         s0 = s_idx * FRAME_SAMPLES
                         s1 = min(arr.size, s0 + FRAME_SAMPLES)
                         if s0 < s1:
@@ -361,7 +367,7 @@ class VADProcessor:
                     pause_run += 1
                     if pause_run >= min_pause_frames:
                         split_frame = idx - (pause_run // 2)
-                        split_sample = min(arr.size, split_frame * FRAME_SAMPLES)
+                        split_sample = int(min(arr.size, split_frame * FRAME_SAMPLES))
                         return split_sample
         return None
 
@@ -378,14 +384,26 @@ class IncrementalVADTracker:
         self._sample_rate = sample_rate
         self._processed_frames: int = 0
         self._probs: list[float] = []
+        self._cumulative_speech: int = 0
+        self._pause_run: int = 0
+        self._scanned_frames: int = 0
+        self._last_scan_params: tuple[float, int] | None = None
         self._v5_state: np.ndarray | None = None
         self._v5_context: np.ndarray | None = None
         self._v4_h: np.ndarray | None = None
         self._v4_c: np.ndarray | None = None
 
+    @property
+    def processed_samples(self) -> int:
+        return self._processed_frames * FRAME_SAMPLES
+
     def reset(self) -> None:
         self._processed_frames = 0
         self._probs.clear()
+        self._cumulative_speech = 0
+        self._pause_run = 0
+        self._scanned_frames = 0
+        self._last_scan_params = None
         self._v5_state = None
         self._v5_context = None
         self._v4_h = None
@@ -444,6 +462,75 @@ class IncrementalVADTracker:
                 probs.append(0.50 + 0.50 * ratio)
         return probs
 
+    def _scan_for_split(
+        self,
+        total_samples: int,
+        *,
+        min_speech_s: float,
+        min_pause_ms: int,
+    ) -> int | None:
+        min_total_samples = int(min_speech_s * self._sample_rate)
+        if total_samples < min_total_samples:
+            return None
+
+        params = (min_speech_s, min_pause_ms)
+        if self._last_scan_params != params:
+            self._cumulative_speech = 0
+            self._pause_run = 0
+            self._scanned_frames = 0
+            self._last_scan_params = params
+
+        frame_ms = (FRAME_SAMPLES / max(1, self._sample_rate)) * 1000.0
+        min_speech_frames = max(1, round((min_speech_s * 1000.0) / frame_ms))
+        min_pause_frames = max(2, round(min_pause_ms / frame_ms))
+        threshold = self._vad.threshold
+
+        for idx in range(self._scanned_frames, len(self._probs)):
+            prob = self._probs[idx]
+            if prob >= threshold:
+                self._cumulative_speech += 1
+                self._pause_run = 0
+            else:
+                if self._cumulative_speech >= min_speech_frames:
+                    self._pause_run += 1
+                    if self._pause_run >= min_pause_frames:
+                        split_frame = idx - (self._pause_run // 2)
+                        self._scanned_frames = idx + 1
+                        return min(total_samples, split_frame * FRAME_SAMPLES)
+        self._scanned_frames = len(self._probs)
+        return None
+
+    def find_split_delta(
+        self,
+        new_audio: np.ndarray,
+        total_samples: int,
+        *,
+        min_speech_s: float = 15.0,
+        min_pause_ms: int = 500,
+    ) -> int | None:
+        """
+        Evaluate only newly arrived samples starting at `self.processed_samples` (`O(1)` per poll).
+        Returns the split sample offset from the start of the active buffer, or `None`.
+        """
+        if total_samples < self.processed_samples:
+            # Buffer shrunk unexpectedly (e.g. external pop/reset); resync on next poll.
+            self.reset()
+            return None
+
+        arr = np.asarray(new_audio, dtype=np.float32).reshape(-1)
+        n_new_frames = arr.size // FRAME_SAMPLES
+        if n_new_frames > 0:
+            end_sample = n_new_frames * FRAME_SAMPLES
+            new_frames = arr[:end_sample].reshape(-1, FRAME_SAMPLES)
+            self._probs.extend(self._eval_new_frames(new_frames))
+            self._processed_frames += n_new_frames
+
+        return self._scan_for_split(
+            total_samples,
+            min_speech_s=min_speech_s,
+            min_pause_ms=min_pause_ms,
+        )
+
     def find_split(
         self,
         audio: np.ndarray,
@@ -464,28 +551,11 @@ class IncrementalVADTracker:
             self._probs.extend(self._eval_new_frames(new_frames))
             self._processed_frames = total_complete_frames
 
-        min_total_samples = int(min_speech_s * self._sample_rate)
-        if arr.size < min_total_samples:
-            return None
-
-        frame_ms = (FRAME_SAMPLES / max(1, self._sample_rate)) * 1000.0
-        min_speech_frames = max(1, round((min_speech_s * 1000.0) / frame_ms))
-        min_pause_frames = max(2, round(min_pause_ms / frame_ms))
-        threshold = self._vad.threshold
-
-        cumulative_speech = 0
-        pause_run = 0
-        for idx, prob in enumerate(self._probs):
-            if prob >= threshold:
-                cumulative_speech += 1
-                pause_run = 0
-            else:
-                if cumulative_speech >= min_speech_frames:
-                    pause_run += 1
-                    if pause_run >= min_pause_frames:
-                        split_frame = idx - (pause_run // 2)
-                        return min(arr.size, split_frame * FRAME_SAMPLES)
-        return None
+        return self._scan_for_split(
+            arr.size,
+            min_speech_s=min_speech_s,
+            min_pause_ms=min_pause_ms,
+        )
 
 
 def detect_audio_format(audio_bytes: bytes) -> tuple[str, str]:

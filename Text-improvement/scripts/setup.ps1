@@ -32,11 +32,15 @@ if (-not (Get-Command "uv" -ErrorAction SilentlyContinue)) {
 
 Write-Host "`n[1/3] Syncing Python workspace & editable '../promptcore' package..." -ForegroundColor Green
 uv sync --all-extras
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[!] 'uv sync --all-extras' failed (exit $LASTEXITCODE)." -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 
 # 2. Verify bundled SymSpell frequency dictionary (shipped inside symspellpy wheel)
 Write-Host "`n[2/3] Verifying bundled SymSpell English frequency dictionary..." -ForegroundColor Green
 $DictCheck = uv run python -c "import importlib.resources as r; p = r.files('symspellpy') / 'frequency_dictionary_en_82_765.txt'; print('OK' if p.is_file() else 'MISSING')" 2>$null
-if ($DictCheck -eq "OK") {
+if ($LASTEXITCODE -eq 0 -and $DictCheck -eq "OK") {
     Write-Host "      Bundled symspellpy dictionary verified." -ForegroundColor Gray
 } else {
     Write-Host "[!] Bundled symspellpy dictionary not found; TypoEngine will fall back to built-in seed vocabulary." -ForegroundColor Yellow
@@ -58,8 +62,8 @@ $Providers = @(
 
 foreach ($p in $Providers) {
     $id = $p.Id
-    $existing = uv run python -c "from promptcore.secrets import get; k = get('$id'); print('FOUND' if k else 'NONE')" 2>$null
-    if ($existing -eq "FOUND") {
+    $existing = uv run python -c "import sys; from promptcore.secrets import get; k = get(sys.argv[1]); print('FOUND' if k else 'NONE')" $id 2>$null
+    if ($LASTEXITCODE -eq 0 -and $existing -eq "FOUND") {
         $promptMsg = "  - $($p.Name) [Key already stored - press Enter to keep, or paste new]"
     } else {
         $promptMsg = "  - $($p.Name) ($($p.Url)) [Paste key or Enter to skip]"
@@ -73,10 +77,15 @@ foreach ($p in $Providers) {
         [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
     }
     if (-not [string]::IsNullOrWhiteSpace($plainKey)) {
-        $plainKey.Trim() | uv run python -c "import sys; from promptcore.secrets import set_key; ok = set_key(sys.argv[1], sys.stdin.read().strip()); print('    Saved to keyring.' if ok else '    Failed to save.')" $id
+        $plainKey.Trim() | uv run python -c "import sys; from promptcore.secrets import set_key; ok = set_key(sys.argv[1], sys.stdin.read().strip()); print('    Saved to keyring.' if ok else '    Failed to save.'); sys.exit(0 if ok else 1)" $id
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "    [!] Failed to save API key for $id (exit $LASTEXITCODE)." -ForegroundColor Yellow
+        }
     }
 }
 
 Write-Host "`n[✓] Setup complete! Configured providers in PromptCore keyring:" -ForegroundColor Cyan
 uv run python -c "from promptcore.secrets import list_configured_providers; print('   ', ', '.join(list_configured_providers()) or 'None yet')"
-Write-Host "`nNext: Run 'uv run python ../promptcore/scripts/check_providers.py' once we generate Step 3, or proceed to Step 2 (Rule Engine)." -ForegroundColor Gray
+Write-Host "`nNext:" -ForegroundColor Gray
+Write-Host "  1. Verify LLM providers: uv run python ../promptcore/scripts/check_providers.py" -ForegroundColor Gray
+Write-Host "  2. Launch TextPrompt:    uv run textprompt" -ForegroundColor Gray

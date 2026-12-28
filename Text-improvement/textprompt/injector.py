@@ -19,7 +19,6 @@ from promptcore.desktop.win32_process import (
     schedule_clipboard_restore,
     write_clipboard_unicode_text,
 )
-
 from textprompt.config import AppSettings
 from textprompt.keys import release_modifiers, send_shortcut
 from textprompt.text_capture import (
@@ -92,12 +91,15 @@ def replace_selection(
     on_notice: Callable[[str], None] | None = None,
     *,
     sync_restore: bool = False,
+    local_only: bool = False,
 ) -> tuple[bool, float]:
     """
     Write `text` to the clipboard, verify `target_hwnd` is still focused, send Paste
     (`Ctrl+V` or `Ctrl+Shift+V`), and schedule clipboard restoration after `restore_delay_ms`.
     When `sync_restore=True` (e.g. CLI `--once`), waits for `restore_delay_ms` and restores
     synchronously so a daemon timer is not killed when the process exits.
+    When `local_only=True` and focus changed, restores the backed-up clipboard rather than
+    leaving excluded-app text on the clipboard.
     Returns `(pasted_ok, paste_ms)`.
     """
     t0 = time.perf_counter()
@@ -107,16 +109,31 @@ def replace_selection(
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return False, elapsed_ms
 
+    # Snapshot clipboard sequence immediately after writing our payload so any concurrent
+    # copy during focus check / modifier release / SendInput is detected and never overwritten.
+    backup.seq_after_paste = get_clipboard_sequence_number()
+
     # Verify foreground HWND has not changed while rules/LLM were running (Task 1.3 & 6.1)
     cur_hwnd, _, _ = get_foreground_window_info()
     if target_hwnd and cur_hwnd != target_hwnd:
-        logger.info(
-            "Foreground window changed (%s -> %s); leaving result on clipboard without pasting.",
-            target_hwnd,
-            cur_hwnd,
-        )
-        if on_notice:
-            on_notice("Window changed — result copied to clipboard")
+        if local_only:
+            restore_clipboard(backup)
+            logger.info(
+                "Foreground window changed (%s -> %s) for excluded app; restored clipboard without pasting.",
+                target_hwnd,
+                cur_hwnd,
+            )
+            if on_notice:
+                on_notice("Window changed — aborted paste for excluded app")
+        else:
+            backup.seq_after_paste = None
+            logger.info(
+                "Foreground window changed (%s -> %s); leaving result on clipboard without pasting.",
+                target_hwnd,
+                cur_hwnd,
+            )
+            if on_notice:
+                on_notice("Window changed — result copied to clipboard")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return False, elapsed_ms
 
@@ -125,7 +142,6 @@ def replace_selection(
     paste_shortcut = settings.paste.get_paste_shortcut(process_name)
     send_shortcut(paste_shortcut)
 
-    backup.seq_after_paste = get_clipboard_sequence_number()
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     if settings.paste.restore_clipboard:
@@ -195,7 +211,7 @@ def perform_undo(
 
     target_proc = record.process_name or proc_name
     paste_shortcut = settings.paste.get_paste_shortcut(target_proc)
-    if paste_shortcut != "ctrl+v":
+    if paste_shortcut.strip().lower() != "ctrl+v":
         # Terminal emulators do not support native text Ctrl+Z, and pasting would append text
         if not write_clipboard_unicode_text(record.original_text):
             if on_notice:

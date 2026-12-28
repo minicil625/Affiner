@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -156,25 +157,20 @@ def schedule_clipboard_restore(
     return timer
 
 
-def get_clipboard_sequence_number() -> int:
-    """Return Win32 `GetClipboardSequenceNumber()` (increments on every clipboard change)."""
-    if not IS_WINDOWS:
-        return 0
+@lru_cache(maxsize=1)
+def _get_user32() -> Any:
     from ctypes import wintypes
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.GetClipboardSequenceNumber.argtypes = []
     user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
-    return int(user32.GetClipboardSequenceNumber())
+    return user32
 
 
-def query_process_name_win32(pid: int) -> str | None:
-    """Fallback process-name lookup via `QueryFullProcessImageNameW` when `psutil` raises AccessDenied."""
-    if not IS_WINDOWS or pid <= 0:
-        return None
+@lru_cache(maxsize=1)
+def _get_kernel32() -> Any:
     from ctypes import wintypes
 
-    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -187,7 +183,56 @@ def query_process_name_win32(pid: int) -> str | None:
     kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
 
+
+@lru_cache(maxsize=1)
+def _get_advapi32() -> Any:
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    return advapi32
+
+
+@lru_cache(maxsize=1)
+def _get_shell32() -> Any:
+    from ctypes import wintypes
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.IsUserAnAdmin.argtypes = []
+    shell32.IsUserAnAdmin.restype = wintypes.BOOL
+    return shell32
+
+
+def get_clipboard_sequence_number() -> int:
+    """Return Win32 `GetClipboardSequenceNumber()` (increments on every clipboard change)."""
+    if not IS_WINDOWS:
+        return 0
+    return int(_get_user32().GetClipboardSequenceNumber())
+
+
+def query_process_name_win32(pid: int) -> str | None:
+    """Fallback process-name lookup via `QueryFullProcessImageNameW` when `psutil` raises AccessDenied."""
+    if not IS_WINDOWS or pid <= 0:
+        return None
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    kernel32 = _get_kernel32()
     h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h_proc:
         return None
@@ -212,32 +257,14 @@ def is_process_elevated(pid: int) -> bool:
     TOKEN_ELEVATION = 20
     ERROR_ACCESS_DENIED = 5
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = _get_kernel32()
+    advapi32 = _get_advapi32()
 
-    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    kernel32.OpenProcess.restype = wintypes.HANDLE
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    advapi32.OpenProcessToken.argtypes = [
-        wintypes.HANDLE,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.HANDLE),
-    ]
-    advapi32.OpenProcessToken.restype = wintypes.BOOL
-    advapi32.GetTokenInformation.argtypes = [
-        wintypes.HANDLE,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        ctypes.POINTER(wintypes.DWORD),
-    ]
-    advapi32.GetTokenInformation.restype = wintypes.BOOL
-
+    ctypes.set_last_error(0)
     h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h_proc:
-        return True
+        # Only treat ACCESS_DENIED as elevated; exited PIDs return ERROR_INVALID_PARAMETER (87).
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
 
     try:
         h_token = wintypes.HANDLE()
@@ -266,12 +293,7 @@ def is_current_process_elevated() -> bool:
     if not IS_WINDOWS:
         return False
     try:
-        from ctypes import wintypes
-
-        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-        shell32.IsUserAnAdmin.argtypes = []
-        shell32.IsUserAnAdmin.restype = wintypes.BOOL
-        return bool(shell32.IsUserAnAdmin())
+        return bool(_get_shell32().IsUserAnAdmin())
     except Exception:
         return False
 
@@ -323,6 +345,35 @@ def open_clipboard_with_retry(retries: int = 10, delay_ms: int = 5) -> bool:
     return False
 
 
+def _get_privacy_format_ids() -> set[int]:
+    ids: set[int] = set()
+    for fmt_name, _ in _PRIVACY_CLIPBOARD_FORMATS:
+        with contextlib.suppress(Exception):
+            fid = win32clipboard.RegisterClipboardFormat(fmt_name)
+            if fid:
+                ids.add(int(fid))
+    return ids
+
+
+def _read_clipboard_payload(fmt: int) -> tuple[str | bytes, int] | None:
+    """Read one clipboard format payload and return `(payload, byte_size)` or `None` if unsupported."""
+    try:
+        data = win32clipboard.GetClipboardData(fmt)
+    except Exception as exc:
+        logger.debug("Skipping unreadable clipboard format %s: %s", fmt, exc)
+        return None
+    if fmt == CF_HDROP and isinstance(data, (tuple, list)):
+        if not data:
+            return None
+        payload: str | bytes = build_hdrop_bytes(data)
+    elif isinstance(data, (str, bytes)):
+        payload = data
+    else:
+        return None
+    item_size = len(payload.encode("utf-16-le")) if isinstance(payload, str) else len(payload)
+    return payload, item_size
+
+
 def backup_clipboard(mode: str = "all") -> ClipboardBackup:
     """Back up current clipboard contents before sending copy/paste shortcuts."""
     backup = ClipboardBackup(
@@ -340,22 +391,12 @@ def backup_clipboard(mode: str = "all") -> ClipboardBackup:
     try:
         if mode == "text_only":
             if win32clipboard.IsClipboardFormatAvailable(CF_UNICODETEXT):
-                with contextlib.suppress(Exception):
-                    text_data = win32clipboard.GetClipboardData(CF_UNICODETEXT)
-                    if (
-                        isinstance(text_data, str)
-                        and len(text_data.encode("utf-16-le")) <= MAX_CLIPBOARD_BACKUP_BYTES
-                    ):
-                        backup.formats[CF_UNICODETEXT] = text_data
+                item = _read_clipboard_payload(CF_UNICODETEXT)
+                if item is not None and isinstance(item[0], str) and item[1] <= MAX_CLIPBOARD_BACKUP_BYTES:
+                    backup.formats[CF_UNICODETEXT] = item[0]
             return backup
 
-        privacy_fmt_ids: set[int] = set()
-        for fmt_name, _ in _PRIVACY_CLIPBOARD_FORMATS:
-            with contextlib.suppress(Exception):
-                fid = win32clipboard.RegisterClipboardFormat(fmt_name)
-                if fid:
-                    privacy_fmt_ids.add(int(fid))
-
+        privacy_fmt_ids = _get_privacy_format_ids()
         fmt = 0
         saw_bitmap = False
         total_bytes = 0
@@ -368,44 +409,30 @@ def backup_clipboard(mode: str = "all") -> ClipboardBackup:
                 continue
             if _is_skippable_clipboard_format(fmt) or fmt in privacy_fmt_ids:
                 continue
-            try:
-                data = win32clipboard.GetClipboardData(fmt)
-                payload: str | bytes | None = None
-                if fmt == CF_HDROP and isinstance(data, (tuple, list)):
-                    if data:
-                        payload = build_hdrop_bytes(data)
-                elif isinstance(data, (str, bytes)):
-                    payload = data
-
-                if payload is not None:
-                    item_size = len(payload.encode("utf-16-le")) if isinstance(payload, str) else len(payload)
-                    if total_bytes + item_size > MAX_CLIPBOARD_BACKUP_BYTES:
-                        logger.debug(
-                            "Skipping clipboard format %s (%d bytes) to stay within %d-byte backup cap.",
-                            fmt,
-                            item_size,
-                            MAX_CLIPBOARD_BACKUP_BYTES,
-                        )
-                        continue
-                    backup.formats[fmt] = payload
-                    total_bytes += item_size
-            except Exception as exc:
-                logger.debug("Skipping unreadable clipboard format %s: %s", fmt, exc)
+            item = _read_clipboard_payload(fmt)
+            if item is None:
                 continue
+            payload, item_size = item
+            if total_bytes + item_size > MAX_CLIPBOARD_BACKUP_BYTES:
+                logger.debug(
+                    "Skipping clipboard format %s (%d bytes) to stay within %d-byte backup cap.",
+                    fmt,
+                    item_size,
+                    MAX_CLIPBOARD_BACKUP_BYTES,
+                )
+                continue
+            backup.formats[fmt] = payload
+            total_bytes += item_size
 
         # If only CF_BITMAP was present (no CF_DIB/CF_DIBV5), ask Windows to synthesize
         # portable CF_DIB bytes so screenshots survive a paste without leaking GDI handles.
         if saw_bitmap and CF_DIB not in backup.formats and CF_DIBV5 not in backup.formats:
-            with contextlib.suppress(Exception):
-                dib_data = win32clipboard.GetClipboardData(CF_DIB)
-                if isinstance(dib_data, bytes) and dib_data:
-                    if total_bytes + len(dib_data) <= MAX_CLIPBOARD_BACKUP_BYTES:
-                        backup.formats[CF_DIB] = dib_data
-                    else:
-                        logger.debug(
-                            "Skipping synthesized CF_DIB (%d bytes) due to backup cap.",
-                            len(dib_data),
-                        )
+            dib_item = _read_clipboard_payload(CF_DIB)
+            if dib_item is not None and isinstance(dib_item[0], bytes) and dib_item[0]:
+                if total_bytes + dib_item[1] <= MAX_CLIPBOARD_BACKUP_BYTES:
+                    backup.formats[CF_DIB] = dib_item[0]
+                else:
+                    logger.debug("Skipping synthesized CF_DIB (%d bytes) due to backup cap.", dib_item[1])
     finally:
         with contextlib.suppress(Exception):
             win32clipboard.CloseClipboard()

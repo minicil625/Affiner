@@ -6,6 +6,7 @@ Only runs when `input_type == "typed"`.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Final
 
@@ -221,6 +222,20 @@ def _apply_case(source: str, replacement: str) -> str:
     return replacement
 
 
+_WORD_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9_/.@-])\b([A-Za-z0-9']+)\b(?![A-Za-z0-9_/.@-])"
+)
+_NON_ALNUM_RE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9']")
+
+
+@lru_cache(maxsize=256)
+def _compile_special_shorthand_re(special: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?:(?<=^)|(?<=[\s(\[\"']))({re.escape(special)})(?=\s|$|[.,;!?)\"'])",
+        re.IGNORECASE,
+    )
+
+
 def expand_shorthand(
     text: str,
     mapping: dict[str, str] | None = None,
@@ -238,15 +253,12 @@ def expand_shorthand(
     # 1. Handle slash/punctuation abbreviations first (e.g. `w/o`, `w/`, `b/c`, `tl;dr`, custom `r/w`)
     out = text
     special_keys = sorted(
-        (k for k in shorthand_map if re.search(r"[^A-Za-z0-9']", k)),
+        (k for k in shorthand_map if _NON_ALNUM_RE.search(k)),
         key=len,
         reverse=True,
     )
     for special in special_keys:
-        pattern = re.compile(
-            rf"(?:(?<=^)|(?<=[\s(\[\"']))({re.escape(special)})(?=\s|$|[.,;!?)\"'])",
-            re.IGNORECASE,
-        )
+        pattern = _compile_special_shorthand_re(special)
         rep = shorthand_map[special]
 
         def _replace_special(match: re.Match[str], replacement: str = rep) -> str:
@@ -255,8 +267,6 @@ def expand_shorthand(
         out = pattern.sub(_replace_special, out)
 
     # 2. Whole-word token expansion (ignoring tokens adjacent to `⟦`, `⟧`, `/`, `.`, `-`, `_`)
-    word_pattern = re.compile(r"(?<![A-Za-z0-9_/.@-])\b([A-Za-z0-9']+)\b(?![A-Za-z0-9_/.@-])")
-
     def _replace_word(match: re.Match[str]) -> str:
         word = match.group(1)
         low = word.lower()
@@ -264,7 +274,7 @@ def expand_shorthand(
             return _apply_case(word, shorthand_map[low])
         return word
 
-    out = word_pattern.sub(_replace_word, out)
+    out = _WORD_PATTERN.sub(_replace_word, out)
 
     # 3. Imperative "setup <target>" -> "set up <target>"
     out = _SETUP_VERB_RE.sub(

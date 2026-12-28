@@ -9,8 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from promptcore.vocab import Vocabulary
 
+from promptcore.vocab import Vocabulary
 from textprompt.typo import TypoEngine
 
 

@@ -9,6 +9,7 @@ Deterministic capitalization and sentence punctuation (Task 2.2):
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Final, Literal
 
 from promptcore.vocab import AMBIGUOUS_ENGLISH_TERMS, Vocabulary
@@ -18,6 +19,13 @@ PunctuationMode = Literal["auto", "always", "never"]
 _STANDALONE_I_RE: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_/.@-])\bi(?=('m|'ve|'ll|'d)\b|\b(?![A-Za-z0-9_/.@-]))"
 )
+
+_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9_/@\\-])([A-Za-z0-9]+(?:\.[A-Za-z0-9]+|/[A-Za-z0-9]+|#)?)(?![A-Za-z0-9_/@\\-])"
+)
+
+_FIRST_WORD_RE: Final[re.Pattern[str]] = re.compile(r"^(\s*)([A-Za-z][A-Za-z0-9._-]*)")
+_SENTENCE_BREAK_WORD_RE: Final[re.Pattern[str]] = re.compile(r"([.!?]\s+)([A-Za-z][A-Za-z0-9._-]*)")
 
 _QUESTION_STARTERS: Final[frozenset[str]] = frozenset(
     {
@@ -41,25 +49,29 @@ _QUESTION_STARTERS: Final[frozenset[str]] = frozenset(
 )
 
 
+@lru_cache(maxsize=256)
+def _compile_multiword_alias_re(alias: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![A-Za-z0-9_/@\\-])\b{re.escape(alias)}\b(?![A-Za-z0-9_/@\\-])",
+        re.IGNORECASE,
+    )
+
+
 def apply_vocabulary_casing(text: str, vocab: Vocabulary) -> str:
     """Replace vocabulary terms/aliases with their canonical casing outside placeholders."""
     if not text:
         return text
 
-    # Match tokens (including dots/slashes/hashes like next.js, ci/cd, c#) that are not part of paths/URLs
-    token_re = re.compile(
-        r"(?<![A-Za-z0-9_/@\\-])([A-Za-z0-9]+(?:\.[A-Za-z0-9]+|/[A-Za-z0-9]+|#)?)(?![A-Za-z0-9_/@\\-])"
-    )
-
     # First handle multi-word aliases like "rest api" -> "REST API" or "tailwind css" -> "Tailwind CSS"
     out = text
     for alias, canon in vocab.canonical_map.items():
         if " " in alias:
-            pattern = re.compile(
-                rf"(?<![A-Za-z0-9_/@\\-])\b{re.escape(alias)}\b(?![A-Za-z0-9_/@\\-])",
-                re.IGNORECASE,
-            )
-            out = pattern.sub(canon, out)
+            pattern = _compile_multiword_alias_re(alias)
+            # Callable replacement prevents backslashes in custom canonicals from crashing re.sub
+            def _replace_literal(_m: re.Match[str], rep: str = canon) -> str:
+                return rep
+
+            out = pattern.sub(_replace_literal, out)
 
     def _case_token(match: re.Match[str]) -> str:
         tok = match.group(1)
@@ -76,7 +88,7 @@ def apply_vocabulary_casing(text: str, vocab: Vocabulary) -> str:
             return canon
         return tok
 
-    return token_re.sub(_case_token, out)
+    return _TOKEN_RE.sub(_case_token, out)
 
 
 _PYTHON_NONE_RE: Final[re.Pattern[str]] = re.compile(
@@ -85,6 +97,16 @@ _PYTHON_NONE_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 _TRAILING_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"⟦(\d+)⟧$")
+
+
+def _capitalize_word_preserving_tech(word: str, vocabulary: Vocabulary) -> str:
+    """Capitalize a sentence-initial word unless it is a lowercase-initial tech term or camelCase."""
+    canon = vocabulary.get_canonical(word)
+    if canon and canon[0].islower():
+        return canon
+    if word[0].islower() and not any(c.isupper() for c in word[1:]):
+        return word[0].upper() + word[1:]
+    return word
 
 
 def apply_capitalization_and_punctuation(
@@ -115,25 +137,13 @@ def apply_capitalization_and_punctuation(
     out = _STANDALONE_I_RE.sub("I", out)
 
     # 3. Capitalize the start of sentences (first letter of text and after `. `, `! `, `? `)
-    def _cap_first_word(s: str) -> str:
-        m = re.match(r"^(\s*)([A-Za-z][A-Za-z0-9._-]*)", s)
-        if not m:
-            return s
-        leading, first_word = m.group(1), m.group(2)
-        # Preserve canonical vocabulary casing if the first word is a lowercase-initial tech term (e.g. "pywin32", "httpx", "pgvector", "tRPC", "gRPC")
-        canon = vocabulary.get_canonical(first_word)
-        if canon and canon[0].islower():
-            return leading + canon + s[m.end() :]
-        if first_word[0].islower() and not any(c.isupper() for c in first_word[1:]):
-            return leading + first_word[0].upper() + first_word[1:] + s[m.end() :]
-        return s
+    m_first = _FIRST_WORD_RE.match(out)
+    if m_first:
+        leading, first_word = m_first.group(1), m_first.group(2)
+        out = leading + _capitalize_word_preserving_tech(first_word, vocabulary) + out[m_first.end() :]
 
-    out = _cap_first_word(out)
-
-    # Also capitalize after sentence-ending punctuation
-    out = re.sub(
-        r"([.!?]\s+)([a-z])",
-        lambda m: m.group(1) + m.group(2).upper(),
+    out = _SENTENCE_BREAK_WORD_RE.sub(
+        lambda m: m.group(1) + _capitalize_word_preserving_tech(m.group(2), vocabulary),
         out,
     )
 
@@ -165,13 +175,9 @@ def apply_capitalization_and_punctuation(
 
     # Determine whether `.` or `?` is appropriate
     first_alpha = re.sub(r"[^A-Za-z]", "", words[0]).lower() if words else ""
-    if (
-        first_alpha in _QUESTION_STARTERS
-        and len(words) >= 3
-        and "please" not in out.lower()
-        and first_alpha in {"how", "what", "why", "when", "where", "who", "which", "is", "are", "does", "did"}
-    ):
-        # Direct question like "how do I connect to PostgreSQL"
+    lower_out = out.lower()
+    is_polite_request = any(tok in lower_out for tok in ("please", "thanks", "thank you"))
+    if first_alpha in _QUESTION_STARTERS and len(words) >= 3 and not is_polite_request:
         return out + "?"
 
     return out + "."

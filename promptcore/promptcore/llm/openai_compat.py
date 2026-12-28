@@ -33,6 +33,7 @@ from promptcore.llm.base import (
 )
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.providers import get_preset
+from promptcore.llm.rate_limiter import parse_duration_seconds
 from promptcore.secrets import get as get_secret
 
 _OPEN_OUTPUT_RE = re.compile(r"^\s*<output>", re.IGNORECASE)
@@ -61,6 +62,10 @@ class OpenAICompatibleBackend:
     ) -> None:
         self._key_getter = key_getter or get_secret
         self.conn_manager = conn_manager or ConnectionManager(key_getter=self._key_getter)
+
+    def close(self) -> None:
+        """Close all pooled HTTP clients owned by this backend's connection manager."""
+        self.conn_manager.close_all()
 
     def warmup(self, provider: str) -> bool:
         return self.conn_manager.warmup_provider(provider)
@@ -130,16 +135,14 @@ class OpenAICompatibleBackend:
             body_preview = resp.text[:300]
 
         if status == 429:
-            retry_raw = headers.get("retry-after", "60")
-            try:
-                retry_s = float(retry_raw)
-            except ValueError:
-                retry_s = 60.0
+            retry_raw = headers.get("retry-after") or headers.get("x-ratelimit-reset-requests")
+            parsed_retry = parse_duration_seconds(retry_raw)
+            retry_s = 60.0 if parsed_retry is None else max(1.0, parsed_retry)
             raise LLMRateLimitError(
                 f"Rate limit exceeded on {provider}/{model}: {body_preview}",
                 provider=provider,
                 model=model,
-                retry_after_s=max(1.0, retry_s),
+                retry_after_s=retry_s,
                 headers=headers,
             )
         if status in (401, 403):
@@ -304,9 +307,8 @@ class OpenAICompatibleBackend:
             in_tok = max(1, in_chars // 4)
         headers = {k.lower(): v for k, v in resp.headers.items()}
 
-        is_json_mode = "response_format" in payload
         return LLMResult(
-            text=raw_text.strip() if is_json_mode else _strip_output_tags(raw_text),
+            text=raw_text.strip(),
             provider=provider,
             model=model,
             ttft_ms=total_ms,
@@ -336,7 +338,17 @@ class OpenAICompatibleBackend:
         in_tok = 0
         out_tok = 0
 
-        with client.stream("POST", "/chat/completions", json=payload, headers=req_headers, timeout=timeout_s) as resp:
+        if cancel_event and cancel_event.is_set():
+            raise LLMTimeoutError("Cancelled before stream dispatch", provider=provider, model=model)
+
+        stream_timeout = httpx.Timeout(timeout_s, read=min(timeout_s, 10.0))
+        with client.stream(
+            "POST",
+            "/chat/completions",
+            json=payload,
+            headers=req_headers,
+            timeout=stream_timeout,
+        ) as resp:
             if resp.status_code >= 400:
                 resp.read()
                 self._raise_for_status(resp, provider, model)
@@ -361,17 +373,21 @@ class OpenAICompatibleBackend:
                     event = json.loads(data_str)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(event, dict):
+                    continue
 
                 if "usage" in event and isinstance(event["usage"], dict):
                     in_tok = int(event["usage"].get("prompt_tokens") or in_tok)
                     out_tok = int(event["usage"].get("completion_tokens") or out_tok)
 
-                choices = event.get("choices") or []
-                if not choices or not isinstance(choices[0], dict):
+                choices = event.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                     continue
-                delta = choices[0].get("delta") or {}
+                delta = choices[0].get("delta")
+                if not isinstance(delta, dict):
+                    continue
                 piece = delta.get("content")
-                if not piece:
+                if not isinstance(piece, str) or not piece:
                     continue
 
                 if ttft_ms is None:
@@ -394,8 +410,7 @@ class OpenAICompatibleBackend:
                             )
 
         total_ms = (time.perf_counter() - t0) * 1000.0
-        raw_full = "".join(chunks)
-        full_text = raw_full.strip() if "response_format" in payload else _strip_output_tags(raw_full)
+        full_text = "".join(chunks).strip()
         if in_tok == 0:
             msgs = payload.get("messages") or []
             in_chars = sum(len(str(m.get("content") or "")) for m in msgs if isinstance(m, dict))

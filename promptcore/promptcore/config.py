@@ -137,7 +137,7 @@ def default_providers() -> dict[str, ProviderConfig]:
                 fast="gpt-4o-mini",
                 quality="gpt-4o",
             ),
-            limits=ProviderLimits(rpm=10, rpd=150, tpm=40000, tpd=150000),
+            limits=ProviderLimits(rpm=10, rpd=150, tpm=8000, tpd=100000),
         ),
         "mistral": ProviderConfig(
             enabled=False,
@@ -145,7 +145,7 @@ def default_providers() -> dict[str, ProviderConfig]:
                 fast="mistral-small-latest",
                 quality="mistral-small-latest",
             ),
-            limits=ProviderLimits(rpm=10, rpd=500, tpm=100000, tpd=500000),
+            limits=ProviderLimits(rpm=10, rpd=500, tpm=50000, tpd=500000),
         ),
     }
 

@@ -196,6 +196,8 @@ def check_and_benchmark(
             "limits": limits_dict,
         }
 
+    backend.close()
+
     appdata_providers_path = get_appdata_dir() / "providers.yaml"
     if discovered_providers:
         appdata_providers_path.parent.mkdir(parents=True, exist_ok=True)

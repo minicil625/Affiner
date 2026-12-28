@@ -7,15 +7,15 @@ Sends in-memory 16 kHz mono FLAC audio to `POST /openai/v1/audio/transcriptions`
 from __future__ import annotations
 
 import logging
-import re
 import time
 from typing import Any, Final
 
 import httpx
 import numpy as np
-from promptcore.llm.net import ConnectionManager
-from promptcore.secrets import get as get_secret
 
+from promptcore.llm.net import ConnectionManager
+from promptcore.llm.rate_limiter import parse_duration_seconds
+from promptcore.secrets import get as get_secret
 from voiceprompt.stt.base import (
     SegmentInfo,
     STTAuthError,
@@ -30,40 +30,14 @@ from voiceprompt.vad import SAMPLE_RATE, detect_audio_format, encode_flac
 logger = logging.getLogger(__name__)
 
 GROQ_STT_TIMEOUT_S: Final[float] = 4.0
-_DURATION_FULL_RE: Final[re.Pattern[str]] = re.compile(
-    r"^(?:\d+(?:\.\d+)?\s*(?:ms|h|m|s)\s*)+$",
-    re.IGNORECASE,
-)
-_DURATION_PART_RE: Final[re.Pattern[str]] = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.IGNORECASE)
 
 
 def _parse_retry_after(headers: httpx.Headers | dict[str, str]) -> float:
     raw = headers.get("retry-after") or headers.get("x-ratelimit-reset-requests")
-    if not raw:
+    parsed = parse_duration_seconds(raw)
+    if parsed is None:
         return 60.0
-    s = raw.strip()
-    try:
-        return max(1.0, float(s))
-    except ValueError:
-        pass
-    if not _DURATION_FULL_RE.match(s):
-        return 60.0
-    parts = _DURATION_PART_RE.findall(s)
-    if not parts:
-        return 60.0
-    total = 0.0
-    for val_s, unit in parts:
-        val = float(val_s)
-        u = unit.lower()
-        if u == "ms":
-            total += val / 1000.0
-        elif u == "s":
-            total += val
-        elif u == "m":
-            total += val * 60.0
-        elif u == "h":
-            total += val * 3600.0
-    return max(1.0, total)
+    return max(1.0, parsed)
 
 
 class GroqWhisperBackend:

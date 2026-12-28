@@ -124,7 +124,8 @@ def render_chunk(args: tuple[int, int, int, Path, str, str | None, bool]) -> Pat
                 stdout=subprocess.DEVNULL,
                 stderr=err_fh,
             )
-            assert ffmpeg_proc.stdin is not None
+            if ffmpeg_proc.stdin is None:
+                raise RuntimeError(f"FFmpeg chunk {worker_id} stdin pipe unavailable")
 
             with sync_playwright() as p:
                 browser = p.chromium.launch(**_chromium_launch_kwargs(chrome_path, no_sandbox))
@@ -201,6 +202,8 @@ def render_full(
         raise ValueError(f"duration must be > 0, got {duration}")
 
     total_frames = round(duration * FPS)
+    if total_frames < 1:
+        raise ValueError(f"duration {duration}s is too short to render at least 1 frame at {FPS} fps")
     if workers < 1 or workers > total_frames:
         raise ValueError(f"workers must be between 1 and {total_frames}, got {workers}")
 

@@ -91,6 +91,15 @@ class RulePipeline:
             sentence_punctuation=sentence_punctuation,
         )
 
+    def compute_vocab_hints(self, masked_text: str, spans: list[str]) -> list[str]:
+        """Extract matched canonical vocabulary terms from non-fence text for LLM `<vocabulary>` prompts."""
+        non_fence_spans = [
+            "" if sp.startswith(("```", "~~~")) else sp
+            for sp in spans
+        ]
+        text_without_fences = unmask(masked_text, non_fence_spans)
+        return self.vocab.hints(text_without_fences)
+
     def run(
         self,
         raw_text: str,
@@ -98,9 +107,12 @@ class RulePipeline:
         input_type: InputType | None = None,
         sentence_punctuation: PunctuationMode | None = None,
         typo_hook: MidPipelineHook | None = None,
+        compute_vocab_hints: bool = True,
     ) -> PipelineResult:
         """
         Execute the ordered deterministic cleaning pipeline on `raw_text`.
+        Set `compute_vocab_hints=False` on fast-path calls to defer O(N × |V|) fuzzy matching
+        until an LLM call is actually needed.
         """
         effective_input_type = input_type or self.input_type
         effective_punct = sentence_punctuation or self.sentence_punctuation
@@ -196,13 +208,7 @@ class RulePipeline:
         )
         merged_signals = base_signals.merge(extra_signals)
 
-        # Extract vocabulary hints from non-fence text (excluding fenced code blocks)
-        non_fence_spans = [
-            "" if (sp.startswith(("```", "~~~"))) else sp
-            for sp in spans
-        ]
-        text_without_fences = unmask(working, non_fence_spans)
-        vocab_hints = self.vocab.hints(text_without_fences)
+        vocab_hints = self.compute_vocab_hints(working, spans) if compute_vocab_hints else []
 
         return PipelineResult(
             text=unmasked_final,

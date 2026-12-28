@@ -26,11 +26,13 @@ from promptcore.desktop.win32_process import (
 from promptcore.desktop.win32_process import is_process_elevated as _is_process_elevated
 from promptcore.desktop.win32_process import open_clipboard_with_retry as _open_clipboard_with_retry
 from promptcore.desktop.win32_process import query_process_name_win32 as _query_process_name_win32
-
 from voiceprompt.config import AppSettings
 from voiceprompt.keys import release_modifiers, send_shortcut
 
 logger = logging.getLogger(__name__)
+
+if IS_WINDOWS:
+    import win32gui
 
 
 def inject_text(
@@ -39,11 +41,15 @@ def inject_text(
     process_name: str,
     settings: AppSettings,
     on_notice: Callable[[str], None] | None = None,
+    *,
+    allow_focus_restore: bool = False,
 ) -> tuple[bool, float]:
     """
     Back up current clipboard, write `text`, verify `target_hwnd` is still focused,
     send `Ctrl+V` or `Ctrl+Shift+V` (per `paste.rules`), and schedule clipboard restoration
     after `paste.restore_delay_ms`.
+    When `allow_focus_restore=True` (e.g. tray menu "Re-run Last Transcript"), attempts to
+    refocus `target_hwnd` via `SetForegroundWindow` before verifying focus.
     If the active window changed while STT/LLM ran, leaves `text` on the clipboard and
     notifies the user instead of pasting into the wrong window (Task 1.5).
     Returns `(pasted_ok, paste_ms)`.
@@ -65,8 +71,21 @@ def inject_text(
         restore_clipboard(backup)
         return False, (time.perf_counter() - t0) * 1000.0
 
+    # Snapshot clipboard sequence immediately after writing our payload so any concurrent
+    # copy during focus restore / modifier release / SendInput is never overwritten.
+    backup.seq_after_paste = get_clipboard_sequence_number()
+
     cur_hwnd, _, _ = get_foreground_window_info()
+    if allow_focus_restore and target_hwnd and cur_hwnd != target_hwnd and IS_WINDOWS:
+        try:
+            win32gui.SetForegroundWindow(target_hwnd)
+            time.sleep(0.025)
+            cur_hwnd, _, _ = get_foreground_window_info()
+        except Exception as exc:
+            logger.debug("Could not refocus target window %s: %s", target_hwnd, exc)
+
     if target_hwnd and cur_hwnd != target_hwnd:
+        backup.seq_after_paste = None
         logger.info(
             "Foreground window changed (%s -> %s); leaving transcript on clipboard without pasting.",
             target_hwnd,
@@ -80,7 +99,6 @@ def inject_text(
     paste_shortcut = settings.paste.get_paste_shortcut(process_name)
     send_shortcut(paste_shortcut)
 
-    backup.seq_after_paste = get_clipboard_sequence_number()
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     if settings.paste.restore_clipboard:

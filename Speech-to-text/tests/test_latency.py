@@ -9,8 +9,8 @@ from __future__ import annotations
 import time
 
 import numpy as np
-from promptcore.rules.pipeline import RulePipeline
 
+from promptcore.rules.pipeline import RulePipeline
 from voiceprompt.config import AppSettings
 from voiceprompt.vad import SAMPLE_RATE, VADProcessor, encode_flac
 

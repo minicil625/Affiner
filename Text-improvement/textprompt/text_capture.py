@@ -26,7 +26,6 @@ from promptcore.desktop.win32_process import (
 from promptcore.desktop.win32_process import is_process_elevated as _is_process_elevated
 from promptcore.desktop.win32_process import open_clipboard_with_retry as _open_clipboard_with_retry
 from promptcore.desktop.win32_process import query_process_name_win32 as _query_process_name_win32
-
 from textprompt.config import AppSettings
 from textprompt.keys import release_modifiers, send_shortcut
 

@@ -13,6 +13,8 @@ from typing import Final
 
 from promptcore.vocab import Vocabulary
 
+_SINGLE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(r"^⟦\d+⟧$")
+
 # Cues that signal a mid-sentence self-correction
 CORRECTION_CUE_RE: Final[re.Pattern[str]] = re.compile(
     r"\b(?:"
@@ -39,17 +41,17 @@ PIVOT_WAIT_ACTUALLY_RE: Final[re.Pattern[str]] = re.compile(
 
 # Deterministic "X [wait/actually/no] Y" pattern where X and Y are 1-2 word tokens
 _DETERMINISTIC_XY_RE: Final[re.Pattern[str]] = re.compile(
-    r"\b(?P<x>[A-Za-z0-9_⟦⟧.#+-]+(?:\s+[A-Za-z0-9_⟦⟧.#+-]+)?)"
+    r"(?<![A-Za-z0-9_⟦⟧])(?P<x>[A-Za-z0-9_⟦⟧.#+-]+(?:\s+[A-Za-z0-9_⟦⟧.#+-]+)?)"
     r"\s*,?\s*"
     r"(?P<cue>no\s+wait\s+actually|wait\s+actually|actually\s+wait|no\s+wait|wait\s+no|scratch\s+that|sorry\s+i\s+mean|i\s+mean|or\s+rather|wait|actually)"
     r"\s*,?\s*"
-    r"(?P<y>[A-Za-z0-9_⟦⟧.#+-]+(?:\s+[A-Za-z0-9_⟦⟧.#+-]+)?)\b",
+    r"(?P<y>[A-Za-z0-9_⟦⟧.#+-]+(?:\s+[A-Za-z0-9_⟦⟧.#+-]+)?)(?![A-Za-z0-9_⟦⟧])",
     re.IGNORECASE,
 )
 
 # Deterministic "not X but Y" pattern
 _NOT_X_BUT_Y_RE: Final[re.Pattern[str]] = re.compile(
-    r"\bnot\s+(?P<x>[A-Za-z0-9_⟦⟧.#+-]+)\s*,?\s*but\s+(?:rather\s+)?(?P<y>[A-Za-z0-9_⟦⟧.#+-]+)\b",
+    r"\bnot\s+(?P<x>[A-Za-z0-9_⟦⟧.#+-]+)\s*,?\s*but\s+(?:rather\s+)?(?P<y>[A-Za-z0-9_⟦⟧.#+-]+)(?![A-Za-z0-9_⟦⟧])",
     re.IGNORECASE,
 )
 
@@ -154,6 +156,9 @@ def resolve_corrections(
     vocabulary = vocab or Vocabulary()
     out = text
 
+    def _is_vocab_or_placeholder(term: str) -> bool:
+        return vocabulary.is_vocab_term(term) or bool(_SINGLE_PLACEHOLDER_RE.fullmatch(term))
+
     def _xy_replacer(match: re.Match[str]) -> str:
         raw_x = match.group("x").strip()
         raw_y = match.group("y").strip()
@@ -165,7 +170,7 @@ def resolve_corrections(
             x_parts[0].lower() in _LEADING_VERBS
             or (
                 not vocabulary.is_vocab_term(raw_x)
-                and (vocabulary.is_vocab_term(x_parts[1]) or "⟦" in x_parts[1])
+                and _is_vocab_or_placeholder(x_parts[1])
             )
         ):
             leading_prefix = x_parts[0] + " "
@@ -173,16 +178,20 @@ def resolve_corrections(
         else:
             x_term = raw_x
 
-        # If Y captured a trailing word that isn't part of the vocab term, split it
+        # If Y captured a trailing word that isn't part of the vocab term/placeholder, split it
         y_parts = raw_y.split()
         trailing_suffix = ""
         y_term = raw_y
-        if len(y_parts) == 2 and not vocabulary.is_vocab_term(raw_y) and vocabulary.is_vocab_term(y_parts[0]):
+        if (
+            len(y_parts) == 2
+            and not vocabulary.is_vocab_term(raw_y)
+            and _is_vocab_or_placeholder(y_parts[0])
+        ):
             y_term = y_parts[0]
             trailing_suffix = " " + y_parts[1]
 
-        x_is_vocab = vocabulary.is_vocab_term(x_term) or "⟦" in x_term
-        y_is_vocab = vocabulary.is_vocab_term(y_term) or "⟦" in y_term
+        x_is_vocab = _is_vocab_or_placeholder(x_term)
+        y_is_vocab = _is_vocab_or_placeholder(y_term)
 
         if x_is_vocab and y_is_vocab:
             canon_y = vocabulary.get_canonical(y_term) or y_term
@@ -195,9 +204,7 @@ def resolve_corrections(
     def _not_x_but_y_replacer(match: re.Match[str]) -> str:
         x_term = match.group("x").strip()
         y_term = match.group("y").strip()
-        if (vocabulary.is_vocab_term(x_term) or "⟦" in x_term) and (
-            vocabulary.is_vocab_term(y_term) or "⟦" in y_term
-        ):
+        if _is_vocab_or_placeholder(x_term) and _is_vocab_or_placeholder(y_term):
             return vocabulary.get_canonical(y_term) or y_term
         return match.group(0)
 
