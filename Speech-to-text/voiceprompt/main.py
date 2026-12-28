@@ -230,11 +230,25 @@ class VoicePromptOrchestrator:
             before_config_write=lambda: self.watcher.suppress_file("config.yaml"),
             pause_recorder=self._pause_recorder_for_mic_test,
             resume_recorder=self._resume_recorder_after_mic_test,
+            get_hotkeys=self._get_hotkeys_snapshot,
         )
         self.watcher = ConfigWatcher(
             project_dir=self.project_dir,
             on_file_changed=self._on_watched_file_changed,
         )
+
+    def _get_hotkeys_snapshot(self) -> dict[str, str]:
+        with self._reload_lock:
+            hk = self.settings.hotkeys
+            return {
+                "push_to_talk": hk.push_to_talk,
+                "toggle": hk.toggle,
+                "mode_1": hk.mode_1,
+                "mode_2": hk.mode_2,
+                "mode_3": hk.mode_3,
+                "cycle_mode": hk.cycle_mode,
+                "rerun_last": hk.rerun_last,
+            }
 
     def _get_last_telemetry_snapshot(self) -> dict[str, str]:
         with self._telemetry_lock:

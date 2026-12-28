@@ -1016,6 +1016,110 @@ def test_phase4_guards_alignment_mixed_signals_vad_preonset_and_partial_stt(
         orch.stop()
 
 
+def test_secondary_vad_silero_v4_hotkeys_right_ctrl_mouse_x1_and_dynamic_tray(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import sys
+    import time
+    import types
+
+    import voiceprompt.hotkeys as hk_mod
+    import voiceprompt.tray_app as tray_mod
+    from voiceprompt.config import HotkeysConfig
+    from voiceprompt.vad import FRAME_SAMPLES, SAMPLE_RATE, IncrementalVADTracker, VADProcessor
+
+    # 1. Silero VAD v4 ONNX path (`input`, `h`, `c`, `sr`) works for both VADProcessor and IncrementalVADTracker
+    v4_calls: list[set[str]] = []
+
+    class _FakeSileroV4Session:
+        def run(self, _outputs: Any, feeds: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            v4_calls.append(set(feeds.keys()))
+            return np.array([[0.85]], dtype=np.float32), feeds["h"], feeds["c"]
+
+    vad = VADProcessor(use_silero=True)
+    vad._ort_session = _FakeSileroV4Session()
+    vad._ort_input_names = {"input", "h", "c", "sr"}
+
+    probs = vad.frame_speech_probabilities(np.zeros(FRAME_SAMPLES * 3, dtype=np.float32), sample_rate=SAMPLE_RATE)
+    assert len(probs) == 3 and all(p == pytest.approx(0.85) for p in probs)
+    assert v4_calls and all(keys == {"input", "h", "c", "sr"} for keys in v4_calls)
+
+    v4_calls.clear()
+    tracker = IncrementalVADTracker(vad, sample_rate=SAMPLE_RATE)
+    tracker.find_split(np.zeros(FRAME_SAMPLES * 2, dtype=np.float32), min_speech_s=1.0, min_pause_ms=200)
+    assert len(v4_calls) == 2 and tracker.processed_samples == FRAME_SAMPLES * 2
+
+    # 2. VoiceHotkeyManager `right_ctrl` keyboard PTT + extra-key cancel
+    events: list[hk_mod.HotkeyEvent] = []
+    monkeypatch.setattr(hk_mod, "PTT_HOLD_DELAY_S", 0.01)
+    monkeypatch.setattr(hk_mod, "IS_WINDOWS", False)
+    mgr_rctrl = hk_mod.VoiceHotkeyManager(HotkeysConfig(push_to_talk="right_ctrl"), on_trigger=events.append)
+    on_press, on_release = mgr_rctrl._make_kb_ptt_handlers("right_ctrl")
+    on_press(types.SimpleNamespace(name="ctrl_r"))
+    time.sleep(0.04)
+    on_release(types.SimpleNamespace(name="ctrl_r"))
+    assert [e.action for e in events] == ["ptt_start", "ptt_stop"]
+
+    # 3. VoiceHotkeyManager `mouse_x1` click PTT listener
+    mouse_events: list[hk_mod.HotkeyEvent] = []
+    captured_click: list[Any] = []
+
+    class _FakeMouseListener:
+        def __init__(self, *, on_click: Any) -> None:
+            self.daemon = False
+            captured_click.append(on_click)
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+    fake_pynput = types.ModuleType("pynput")
+    fake_mouse = types.SimpleNamespace(Listener=_FakeMouseListener)
+    fake_pynput.mouse = fake_mouse  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pynput", fake_pynput)
+
+    mgr_mouse = hk_mod.VoiceHotkeyManager(HotkeysConfig(push_to_talk="mouse_x1"), on_trigger=mouse_events.append)
+    mgr_mouse._start_ptt_listener()
+    assert len(captured_click) == 1
+    btn_x1 = types.SimpleNamespace(name="x1")
+    captured_click[0](0, 0, btn_x1, True)
+    time.sleep(0.04)
+    captured_click[0](0, 0, btn_x1, False)
+    assert [e.action for e in mouse_events] == ["ptt_start", "ptt_stop"]
+
+    # 4. VoicePrompt TrayApp dynamic shortcut captions reflect config updates
+    current_hotkeys = {"mode_1": "ctrl+alt+shift+1", "rerun_last": "ctrl+alt+shift+r"}
+    tray = tray_mod.TrayApp(
+        get_active_mode=lambda: "clean_only",
+        set_active_mode=lambda _m: None,
+        get_stt_profile=lambda: "stt_cloud",
+        set_stt_profile=lambda _p: None,
+        get_last_telemetry=dict,
+        get_daily_usage=dict,
+        get_privacy_flags=lambda: (True, True, False),
+        toggle_allow_cloud_audio=lambda: None,
+        toggle_allow_cloud_text=lambda: None,
+        toggle_exclude_training=lambda: None,
+        is_paused=lambda: False,
+        toggle_pause=lambda: None,
+        on_rerun_last=lambda: None,
+        on_reload=lambda: None,
+        on_quit=lambda: None,
+        config_path=tmp_path / "config.yaml",
+        vocab_path=tmp_path / "vocabulary.txt",
+        log_path=tmp_path / "voiceprompt.log",
+        get_hotkeys=lambda: dict(current_hotkeys),
+    )
+    assert tray._menu_caption("Mode 1: Clean Only", "mode_1", "ctrl+alt+shift+1") == "Mode 1: Clean Only (Ctrl+Alt+Shift+1)"
+    current_hotkeys["rerun_last"] = "ctrl+alt+f8"
+    assert tray._menu_caption("Re-run Last Transcript", "rerun_last", "ctrl+alt+shift+r") == "Re-run Last Transcript (Ctrl+Alt+F8)"
+    tray.stop()
+
+
+
 
 
 

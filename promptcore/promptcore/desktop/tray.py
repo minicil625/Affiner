@@ -23,6 +23,51 @@ logger = logging.getLogger(__name__)
 StateT = TypeVar("StateT", bound=str)
 BadgeMonogram = Literal["T", "V", "X"]
 
+_SHORTCUT_TOKEN_DISPLAY: dict[str, str] = {
+    "ctrl": "Ctrl",
+    "control": "Ctrl",
+    "alt": "Alt",
+    "shift": "Shift",
+    "win": "Win",
+    "cmd": "Win",
+    "super": "Win",
+    "space": "Space",
+    "esc": "Esc",
+    "escape": "Esc",
+    "enter": "Enter",
+    "return": "Enter",
+    "tab": "Tab",
+    "right_ctrl": "Right Ctrl",
+    "rctrl": "Right Ctrl",
+    "mouse_x1": "Mouse X1",
+}
+
+
+def format_shortcut_label(shortcut: str) -> str:
+    """Format a config shortcut string (e.g. `'ctrl+alt+shift+r'`) as `'Ctrl+Alt+Shift+R'`."""
+    raw = shortcut.strip()
+    if not raw:
+        return ""
+    parts: list[str] = []
+    for token in raw.split("+"):
+        part = token.strip()
+        if not part:
+            continue
+        low = part.lower()
+        if low in _SHORTCUT_TOKEN_DISPLAY:
+            parts.append(_SHORTCUT_TOKEN_DISPLAY[low])
+        elif len(part) == 1 or (low.startswith("f") and low[1:].isdigit()):
+            parts.append(part.upper())
+        else:
+            parts.append(part.replace("_", " ").title())
+    return "+".join(parts)
+
+
+def format_menu_shortcut_caption(base_label: str, shortcut: str) -> str:
+    """Append a formatted `(Shortcut)` suffix to `base_label` when `shortcut` is non-empty."""
+    formatted = format_shortcut_label(shortcut)
+    return f"{base_label} ({formatted})" if formatted else base_label
+
 
 def draw_badge_icon(
     fill_hex: str,
@@ -237,4 +282,6 @@ __all__ = [
     "BadgeMonogram",
     "BaseTrayApp",
     "draw_badge_icon",
+    "format_menu_shortcut_caption",
+    "format_shortcut_label",
 ]

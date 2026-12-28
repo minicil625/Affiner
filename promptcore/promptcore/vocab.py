@@ -193,6 +193,77 @@ class Vocabulary:
         collapsed = re.sub(r"[\s._-]+", "", low)
         return self.collapsed_map.get(collapsed)
 
+    @staticmethod
+    def _record_hint(
+        canon: str,
+        matched: list[str],
+        seen: set[str],
+        max_terms: int,
+    ) -> None:
+        if canon not in seen and len(matched) < max_terms:
+            seen.add(canon)
+            matched.append(canon)
+
+    def _collect_exact_hints(
+        self,
+        words: list[str],
+        matched: list[str],
+        seen: set[str],
+        max_terms: int,
+    ) -> None:
+        n = len(words)
+        for i in range(n):
+            for width in (1, 2, 3):
+                if i + width > n:
+                    continue
+                phrase = " ".join(words[i : i + width])
+                exact = self.canonical_map.get(phrase)
+                if exact is not None:
+                    self._record_hint(exact, matched, seen, max_terms)
+                    continue
+                collapsed = re.sub(r"[\s._-]+", "", phrase)
+                if len(collapsed) >= 4 and collapsed in self.collapsed_map:
+                    self._record_hint(self.collapsed_map[collapsed], matched, seen, max_terms)
+
+    def _best_fuzzy_canon(self, win: str, fuzzy_threshold: float) -> str | None:
+        best_score = 0.0
+        best_canon: str | None = None
+        for key, canon in self.collapsed_map.items():
+            if len(key) < 5 or abs(len(key) - len(win)) > 2 or key[0] != win[0]:
+                continue
+            score = fuzz.ratio(win, key)
+            if score >= fuzzy_threshold and score > best_score:
+                best_score = score
+                best_canon = canon
+        return best_canon
+
+    def _collect_fuzzy_hints(
+        self,
+        words: list[str],
+        matched: list[str],
+        seen: set[str],
+        max_terms: int,
+        fuzzy_threshold: float,
+    ) -> None:
+        n = len(words)
+        candidate_windows = [
+            collapsed_win
+            for i in range(n)
+            for width in (1, 2, 3)
+            if i + width <= n
+            and len(collapsed_win := re.sub(r"[\s._-]+", "", "".join(words[i : i + width]))) >= 5
+        ]
+        for win in candidate_windows:
+            if len(matched) >= max_terms:
+                break
+            direct = self.collapsed_map.get(win)
+            if direct is not None:
+                self._record_hint(direct, matched, seen, max_terms)
+                continue
+            best_canon = self._best_fuzzy_canon(win, fuzzy_threshold)
+            if best_canon is not None:
+                self._record_hint(best_canon, matched, seen, max_terms)
+
     def hints(
         self,
         text: str,
@@ -208,62 +279,15 @@ class Vocabulary:
         if not text or not text.strip():
             return []
 
-        matched: list[str] = []
-        seen: set[str] = set()
-
-        def _record(canon: str) -> None:
-            if canon not in seen and len(matched) < max_terms:
-                seen.add(canon)
-                matched.append(canon)
-
         words = WORD_TOKEN_RE.findall(text.lower())
         if not words:
             return []
 
-        # 1. Exact 1-to-3 word window matches & exact collapsed matches
-        n = len(words)
-        for i in range(n):
-            for width in (1, 2, 3):
-                if i + width > n:
-                    continue
-                phrase = " ".join(words[i : i + width])
-                if phrase in self.canonical_map:
-                    _record(self.canonical_map[phrase])
-                    continue
-                collapsed = re.sub(r"[\s._-]+", "", phrase)
-                if len(collapsed) >= 4 and collapsed in self.collapsed_map:
-                    _record(self.collapsed_map[collapsed])
-
-        # 2. Fuzzy matches on space-collapsed 1-3 word windows (rapidfuzz >= 85)
+        matched: list[str] = []
+        seen: set[str] = set()
+        self._collect_exact_hints(words, matched, seen, max_terms)
         if len(matched) < max_terms:
-            candidate_windows: list[str] = []
-            for i in range(n):
-                for width in (1, 2, 3):
-                    if i + width <= n:
-                        collapsed_win = re.sub(r"[\s._-]+", "", "".join(words[i : i + width]))
-                        if len(collapsed_win) >= 5:
-                            candidate_windows.append(collapsed_win)
-
-            for win in candidate_windows:
-                if len(matched) >= max_terms:
-                    break
-                if win in self.collapsed_map:
-                    _record(self.collapsed_map[win])
-                    continue
-                best_score = 0.0
-                best_canon: str | None = None
-                for key, canon in self.collapsed_map.items():
-                    if len(key) < 5 or abs(len(key) - len(win)) > 2:
-                        continue
-                    if key[0] != win[0]:
-                        continue
-                    score = fuzz.ratio(win, key)
-                    if score >= fuzzy_threshold and score > best_score:
-                        best_score = score
-                        best_canon = canon
-                if best_canon:
-                    _record(best_canon)
-
+            self._collect_fuzzy_hints(words, matched, seen, max_terms, fuzzy_threshold)
         return matched
 
     def format_user_tag(self, text: str, max_terms: int = 30) -> str:

@@ -586,6 +586,58 @@ def test_phase4_textprompt_undo_newlines_case_insensitive_and_typo_sync(
         orch.stop()
 
 
+def test_secondary_textprompt_dynamic_tray_labels_and_symspell_public_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from symspellpy import SymSpell
+
+    import textprompt.tray_app as tray_mod
+    from textprompt.typo import TypoEngine
+
+    # 1. TrayApp captions update dynamically when hotkeys change in config
+    current_hotkeys = {"mode_1": "ctrl+alt+1", "undo_last": "ctrl+alt+z"}
+    tray = tray_mod.TrayApp(
+        get_active_mode=lambda: "clean_only",
+        set_active_mode=lambda _m: None,
+        get_last_telemetry=dict,
+        get_daily_usage=dict,
+        get_privacy_flags=lambda: (True, False),
+        toggle_allow_cloud=lambda: None,
+        toggle_exclude_training=lambda: None,
+        is_paused=lambda: False,
+        toggle_pause=lambda: None,
+        on_undo=lambda: None,
+        on_reload=lambda: None,
+        on_quit=lambda: None,
+        config_path=tmp_path / "config.yaml",
+        vocab_path=tmp_path / "vocabulary.txt",
+        log_path=tmp_path / "textprompt.log",
+        get_hotkeys=lambda: dict(current_hotkeys),
+    )
+    assert tray._menu_caption("Mode 1: Clean Only", "mode_1", "ctrl+alt+1") == "Mode 1: Clean Only (Ctrl+Alt+1)"
+    current_hotkeys["mode_1"] = "ctrl+shift+f9"
+    current_hotkeys["undo_last"] = "alt+shift+u"
+    assert tray._menu_caption("Mode 1: Clean Only", "mode_1", "ctrl+alt+1") == "Mode 1: Clean Only (Ctrl+Shift+F9)"
+    assert tray._menu_caption("Undo Last Replace", "undo_last", "ctrl+alt+z") == "Undo Last Replace (Alt+Shift+U)"
+    tray.stop()
+
+    # 2. SymSpell JSON cache falls back cleanly to public words/create_dictionary_entry API
+    sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+    sym.create_dictionary_entry("authentication", 500_000)
+    sym.create_dictionary_entry("middleware", 400_000)
+    cache_file = tmp_path / "symspell_public.json"
+    sig = ["test_sig", 1]
+
+    monkeypatch.setattr(TypoEngine, "_supports_symspell_fast_cache", staticmethod(lambda _s: False))
+    TypoEngine._save_symspell_to_json(cache_file, sig, sym)
+    loaded = TypoEngine._load_symspell_from_json(cache_file, sig)
+    assert loaded is not None
+    assert "authentication" in loaded.words
+    assert "middleware" in loaded.words
+
+
+
 
 
 

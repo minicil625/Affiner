@@ -31,7 +31,9 @@ def open_file_in_os(path: Path) -> None:
     """Open a config or log file in the user's default editor."""
     try:
         if sys.platform == "win32":
-            os.startfile(str(path))  # type: ignore[attr-defined]
+            startfile = getattr(os, "startfile", None)
+            if startfile is not None:
+                startfile(str(path))
         elif sys.platform == "darwin":
             subprocess.Popen(["open", str(path)])
         else:

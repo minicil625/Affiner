@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Iterable
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -68,7 +68,8 @@ def load_merged_settings(
             merged = deep_merge(merged, load_yaml_dict(prov_file))
         if cfg_file.exists():
             merged = deep_merge(merged, load_yaml_dict(cfg_file))
-        return cast(SettingsT, settings_cls.model_validate(merged))
+        validated: SettingsT = settings_cls.model_validate(merged)
+        return validated
     except (yaml.YAMLError, ValidationError, OSError) as exc:
         if fallback is not None:
             logger.error("Invalid config.yaml (%s); retaining previous valid settings.", exc)
@@ -80,10 +81,10 @@ def load_merged_settings(
         if on_error:
             with contextlib.suppress(Exception):
                 on_error("Config error; local-only mode enabled")
-        safe_defaults = settings_cls()
+        safe_defaults: SettingsT = settings_cls()
         if fail_closed is not None:
             fail_closed(safe_defaults)
-        return cast(SettingsT, safe_defaults)
+        return safe_defaults
 
 
 def get_app_appdata_dir(app_dir_name: str) -> Path:

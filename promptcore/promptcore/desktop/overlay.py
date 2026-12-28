@@ -322,150 +322,189 @@ class StatusOverlay:
             return
 
         try:
-            from functools import partial
-
-            root = tk.Tk()
-            root.withdraw()
-            root.overrideredirect(True)
-            root.attributes("-topmost", True)
-            root.attributes("-alpha", 0.92)
-            root.configure(bg="#18181b")
-
-            frame = tk.Frame(
-                root,
-                bg="#18181b",
-                padx=12,
-                pady=6,
-                highlightthickness=1,
-                highlightbackground="#3f3f46",
+            session = _OverlayWindowSession(
+                tk_mod=tk,
+                cmd_queue=self._cmd_queue,
+                use_caret=self.use_caret,
+                progress_auto_hide_ms=self.progress_auto_hide_ms,
             )
-            frame.pack(fill="both", expand=True)
-
-            dot_label = tk.Label(frame, text="●", fg="#f59e0b", bg="#18181b", font=("Segoe UI", 9, "bold"))
-            dot_label.pack(side="left", padx=(0, 6))
-
-            msg_label = tk.Label(frame, text="", fg="#f4f4f5", bg="#18181b", font=("Segoe UI", 9))
-            msg_label.pack(side="left")
-
-            root.update_idletasks()
-            user32, parent_hwnd = _apply_win32_overlay_styles(int(root.winfo_id()))
-
-            state: dict[str, Any] = {
-                "pending_after_id": None,
-                "recording_base_text": "",
-                "is_showing_recording": False,
-                "is_showing_toast": False,
-            }
-
-            def _cancel_pending() -> None:
-                after_id = state["pending_after_id"]
-                if after_id is not None:
-                    with contextlib.suppress(Exception):
-                        root.after_cancel(after_id)
-                    state["pending_after_id"] = None
-
-            def _hide_window() -> None:
-                state["is_showing_recording"] = False
-                state["is_showing_toast"] = False
-                _cancel_pending()
-                if IS_WINDOWS and user32 is not None and parent_hwnd:
-                    user32.ShowWindow(parent_hwnd, SW_HIDE)
-                else:
-                    root.withdraw()
-
-            def _display_now(text: str, accent: str, auto_hide_ms: int | None = None) -> None:
-                dot_label.configure(fg=accent)
-                msg_label.configure(text=text)
-                root.update_idletasks()
-                w = root.winfo_reqwidth()
-                h = root.winfo_reqheight()
-                x, y = _compute_pill_geometry(
-                    w,
-                    h,
-                    root.winfo_screenwidth(),
-                    root.winfo_screenheight(),
-                    use_caret=self.use_caret,
-                )
-                root.geometry(f"{w}x{h}+{x}+{y}")
-                if IS_WINDOWS and user32 is not None and parent_hwnd:
-                    user32.ShowWindow(parent_hwnd, SW_SHOWNOACTIVATE)
-                else:
-                    root.deiconify()
-
-                if auto_hide_ms is not None:
-                    state["pending_after_id"] = root.after(auto_hide_ms, _hide_window)
-
-            def _handle_command(cmd: _OverlayCommand) -> bool:
-                """Handle one queued overlay command; return True if quitting."""
-                if cmd.kind == "quit":
-                    root.destroy()
-                    return True
-                if cmd.kind == "hide":
-                    _hide_window()
-                elif cmd.kind == "hide_progress":
-                    if not state["is_showing_toast"]:
-                        _hide_window()
-                elif cmd.kind == "show_recording":
-                    _cancel_pending()
-                    state["is_showing_recording"] = True
-                    state["is_showing_toast"] = False
-                    state["recording_base_text"] = cmd.text or "Listening"
-                    bar = _render_level_bar(cmd.level)
-                    _display_now(f"{state['recording_base_text']}  {bar}", cmd.accent_color, auto_hide_ms=None)
-                elif cmd.kind == "update_level":
-                    if state["is_showing_recording"]:
-                        bar = _render_level_bar(cmd.level)
-                        msg_label.configure(text=f"{state['recording_base_text']}  {bar}")
-                elif cmd.kind == "show_progress":
-                    state["is_showing_recording"] = False
-                    state["is_showing_toast"] = False
-                    _cancel_pending()
-                    if cmd.delay_ms > 0:
-                        state["pending_after_id"] = root.after(
-                            cmd.delay_ms,
-                            partial(
-                                _display_now,
-                                cmd.text,
-                                cmd.accent_color,
-                                auto_hide_ms=self.progress_auto_hide_ms,
-                            ),
-                        )
-                    else:
-                        _display_now(cmd.text, cmd.accent_color, auto_hide_ms=self.progress_auto_hide_ms)
-                elif cmd.kind == "show_toast":
-                    state["is_showing_recording"] = False
-                    state["is_showing_toast"] = True
-                    _cancel_pending()
-                    _display_now(cmd.text, cmd.accent_color, auto_hide_ms=cmd.duration_ms)
-                elif cmd.kind == "run_callback" and cmd.callback is not None:
-                    try:
-                        cmd.callback(root)
-                    except Exception as cb_exc:
-                        logger.warning("UI thread callback failed: %s", cb_exc)
-                return False
-
-            def _poll_queue() -> None:
-                quitting = False
-                try:
-                    while True:
-                        if _handle_command(self._cmd_queue.get_nowait()):
-                            quitting = True
-                            return
-                except queue.Empty:
-                    pass
-                except Exception as poll_exc:
-                    logger.warning("Overlay poll error recovered: %s", poll_exc)
-                finally:
-                    if not quitting:
-                        with contextlib.suppress(Exception):
-                            root.after(25, _poll_queue)
-
             self._tk_available = True
             self._ready.set()
-            root.after(25, _poll_queue)
-            root.mainloop()
+            session.run()
         except Exception as exc:
             logger.debug("Overlay UI loop exited: %s", exc)
             if not self._ready.is_set():
                 self._tk_available = False
                 self._ready.set()
+
+
+class _OverlayWindowSession:
+    """Single-threaded Tkinter pill window controller owned by `StatusOverlay._ui_loop`."""
+
+    def __init__(
+        self,
+        *,
+        tk_mod: Any,
+        cmd_queue: queue.Queue[_OverlayCommand],
+        use_caret: bool,
+        progress_auto_hide_ms: int,
+    ) -> None:
+        self._cmd_queue = cmd_queue
+        self._use_caret = use_caret
+        self._progress_auto_hide_ms = progress_auto_hide_ms
+
+        root = tk_mod.Tk()
+        root.withdraw()
+        root.overrideredirect(True)
+        root.attributes("-topmost", True)
+        root.attributes("-alpha", 0.92)
+        root.configure(bg="#18181b")
+
+        frame = tk_mod.Frame(
+            root,
+            bg="#18181b",
+            padx=12,
+            pady=6,
+            highlightthickness=1,
+            highlightbackground="#3f3f46",
+        )
+        frame.pack(fill="both", expand=True)
+
+        self._dot_label = tk_mod.Label(
+            frame, text="●", fg="#f59e0b", bg="#18181b", font=("Segoe UI", 9, "bold")
+        )
+        self._dot_label.pack(side="left", padx=(0, 6))
+        self._msg_label = tk_mod.Label(frame, text="", fg="#f4f4f5", bg="#18181b", font=("Segoe UI", 9))
+        self._msg_label.pack(side="left")
+
+        root.update_idletasks()
+        self._root = root
+        self._user32, self._parent_hwnd = _apply_win32_overlay_styles(int(root.winfo_id()))
+        self._pending_after_id: str | None = None
+        self._recording_base_text: str = ""
+        self._is_showing_recording: bool = False
+        self._is_showing_toast: bool = False
+
+    def run(self) -> None:
+        self._root.after(25, self._poll_queue)
+        self._root.mainloop()
+
+    def _cancel_pending(self) -> None:
+        if self._pending_after_id is not None:
+            with contextlib.suppress(Exception):
+                self._root.after_cancel(self._pending_after_id)
+            self._pending_after_id = None
+
+    def _hide_window(self) -> None:
+        self._is_showing_recording = False
+        self._is_showing_toast = False
+        self._cancel_pending()
+        if IS_WINDOWS and self._user32 is not None and self._parent_hwnd:
+            self._user32.ShowWindow(self._parent_hwnd, SW_HIDE)
+        else:
+            self._root.withdraw()
+
+    def _display_now(self, text: str, accent: str, auto_hide_ms: int | None = None) -> None:
+        self._dot_label.configure(fg=accent)
+        self._msg_label.configure(text=text)
+        self._root.update_idletasks()
+        w = self._root.winfo_reqwidth()
+        h = self._root.winfo_reqheight()
+        x, y = _compute_pill_geometry(
+            w,
+            h,
+            self._root.winfo_screenwidth(),
+            self._root.winfo_screenheight(),
+            use_caret=self._use_caret,
+        )
+        self._root.geometry(f"{w}x{h}+{x}+{y}")
+        if IS_WINDOWS and self._user32 is not None and self._parent_hwnd:
+            self._user32.ShowWindow(self._parent_hwnd, SW_SHOWNOACTIVATE)
+        else:
+            self._root.deiconify()
+        if auto_hide_ms is not None:
+            self._pending_after_id = self._root.after(auto_hide_ms, self._hide_window)
+
+    def _handle_show_recording(self, cmd: _OverlayCommand) -> None:
+        self._cancel_pending()
+        self._is_showing_recording = True
+        self._is_showing_toast = False
+        self._recording_base_text = cmd.text or "Listening"
+        bar = _render_level_bar(cmd.level)
+        self._display_now(f"{self._recording_base_text}  {bar}", cmd.accent_color, auto_hide_ms=None)
+
+    def _handle_update_level(self, cmd: _OverlayCommand) -> None:
+        if self._is_showing_recording:
+            bar = _render_level_bar(cmd.level)
+            self._msg_label.configure(text=f"{self._recording_base_text}  {bar}")
+
+    def _handle_show_progress(self, cmd: _OverlayCommand) -> None:
+        from functools import partial
+
+        self._is_showing_recording = False
+        self._is_showing_toast = False
+        self._cancel_pending()
+        if cmd.delay_ms > 0:
+            self._pending_after_id = self._root.after(
+                cmd.delay_ms,
+                partial(
+                    self._display_now,
+                    cmd.text,
+                    cmd.accent_color,
+                    auto_hide_ms=self._progress_auto_hide_ms,
+                ),
+            )
+        else:
+            self._display_now(cmd.text, cmd.accent_color, auto_hide_ms=self._progress_auto_hide_ms)
+
+    def _handle_show_toast(self, cmd: _OverlayCommand) -> None:
+        self._is_showing_recording = False
+        self._is_showing_toast = True
+        self._cancel_pending()
+        self._display_now(cmd.text, cmd.accent_color, auto_hide_ms=cmd.duration_ms)
+
+    def _handle_run_callback(self, cmd: _OverlayCommand) -> None:
+        if cmd.callback is None:
+            return
+        try:
+            cmd.callback(self._root)
+        except Exception as cb_exc:
+            logger.warning("UI thread callback failed: %s", cb_exc)
+
+    def _handle_command(self, cmd: _OverlayCommand) -> bool:
+        """Handle one queued overlay command; return True if quitting."""
+        if cmd.kind == "quit":
+            self._root.destroy()
+            return True
+        if cmd.kind == "hide":
+            self._hide_window()
+        elif cmd.kind == "hide_progress":
+            if not self._is_showing_toast:
+                self._hide_window()
+        else:
+            handler = {
+                "show_recording": self._handle_show_recording,
+                "update_level": self._handle_update_level,
+                "show_progress": self._handle_show_progress,
+                "show_toast": self._handle_show_toast,
+                "run_callback": self._handle_run_callback,
+            }.get(cmd.kind)
+            if handler is not None:
+                handler(cmd)
+        return False
+
+    def _poll_queue(self) -> None:
+        quitting = False
+        try:
+            while True:
+                if self._handle_command(self._cmd_queue.get_nowait()):
+                    quitting = True
+                    return
+        except queue.Empty:
+            pass
+        except Exception as poll_exc:
+            logger.warning("Overlay poll error recovered: %s", poll_exc)
+        finally:
+            if not quitting:
+                with contextlib.suppress(Exception):
+                    self._root.after(25, self._poll_queue)

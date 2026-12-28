@@ -486,10 +486,9 @@ class LLMRouter:
             )
         return winner, None
 
-    def _call_with_hedge(
+    def _failover_secondary_candidate(
         self,
         *,
-        primary: RouteCandidate,
         secondary: RouteCandidate,
         route_cfg: ModeRouteConfig,
         system: str,
@@ -497,122 +496,10 @@ class LLMRouter:
         json_schema: dict[str, Any] | None,
         max_tokens: int,
         stop: list[str] | None,
-        remaining_s: float,
+        timeout_s: float,
         early_abort_check: EarlyAbortCheck | None,
-        post_guard: Callable[[LLMResult], bool] | None = None,
     ) -> tuple[LLMResult, bool, bool]:
-        """
-        Launch `primary`. If `hedge.trigger == "first_token"`, wait `after_ms` for `first_token_event`.
-        If `hedge.trigger == "full_response"`, wait `after_ms` for primary completion.
-        If the trigger hasn't fired in time, launch `secondary` in parallel and return the first
-        guard-passing winner.
-        Returns `(result, secondary_tried, guard_verified)`.
-        """
-        deadline = time.perf_counter() + remaining_s
-        hedge_delay_s = route_cfg.hedge.after_ms / 1000.0
-        trigger_event = threading.Event()
-        cancel_primary = threading.Event()
-        cancel_secondary = threading.Event()
-        primary_usage_lock = threading.Lock()
-        primary_usage_recorded = [False]
-        secondary_usage_lock = threading.Lock()
-        secondary_usage_recorded = [False]
-
-        def _time_left() -> float:
-            return max(0.05, deadline - time.perf_counter())
-
-        def _failover_secondary(rem: float) -> tuple[LLMResult, bool, bool]:
-            try:
-                return (
-                    self._call_single(
-                        candidate=secondary,
-                        route_cfg=route_cfg,
-                        system=system,
-                        user=user,
-                        json_schema=json_schema,
-                        max_tokens=max_tokens,
-                        stop=stop,
-                        timeout_s=rem,
-                        early_abort_check=early_abort_check,
-                    ),
-                    True,
-                    False,
-                )
-            except LLMError as sec_exc:
-                self._handle_provider_error(sec_exc)
-                raise
-            except Exception as sec_exc:
-                wrapped = LLMServerError(
-                    str(sec_exc), provider=secondary.provider, model=secondary.model
-                )
-                self._handle_provider_error(wrapped)
-                raise wrapped from sec_exc
-
-        def _run_primary() -> LLMResult:
-            return self._call_single(
-                candidate=primary,
-                route_cfg=route_cfg,
-                system=system,
-                user=user,
-                json_schema=json_schema,
-                max_tokens=max_tokens,
-                stop=stop,
-                timeout_s=remaining_s,
-                early_abort_check=early_abort_check,
-                on_first_token=trigger_event.set if route_cfg.hedge.trigger == "first_token" else None,
-                cancel_event=cancel_primary,
-                usage_lock=primary_usage_lock,
-                usage_recorded=primary_usage_recorded,
-            )
-
-        executor = self._hedge_executor
-        fut_primary: Future[LLMResult] = executor.submit(_run_primary)
-        fut_primary.add_done_callback(lambda _: trigger_event.set())
-
-        fired_in_time = trigger_event.wait(timeout=min(hedge_delay_s, _time_left()))
-
-        # Case 1: Primary already finished (either succeeded or raised fast error before hedge_delay_s)
-        if fut_primary.done():
-            try:
-                return fut_primary.result(), False, False
-            except Exception as exc:
-                err = (
-                    exc
-                    if isinstance(exc, LLMError)
-                    else LLMServerError(str(exc), provider=primary.provider, model=primary.model)
-                )
-                self._handle_provider_error(err)
-                rem = deadline - time.perf_counter()
-                if rem <= 0.05:
-                    raise err from exc
-                return _failover_secondary(rem)
-
-        # Case 2: First token arrived in time during streaming -> wait for primary to finish
-        if fired_in_time and route_cfg.hedge.trigger == "first_token":
-            try:
-                return fut_primary.result(timeout=_time_left()), False, False
-            except Exception as exc:
-                cancel_primary.set()
-                if isinstance(exc, LLMError):
-                    self._handle_provider_error(exc)
-                rem = deadline - time.perf_counter()
-                if rem <= 0.05:
-                    if isinstance(exc, LLMError):
-                        raise
-                    timeout_err = LLMTimeoutError(
-                        f"Primary {primary.provider}/{primary.model} stalled after first token",
-                        provider=primary.provider,
-                        model=primary.model,
-                    )
-                    self._handle_provider_error(timeout_err)
-                    raise timeout_err from exc
-                return _failover_secondary(rem)
-
-        # Case 3: Hedge delay elapsed without first token / full response -> launch secondary in parallel
-        rem_after_hedge = _time_left()
-        est_in_tokens = max(16, (len(system) + len(user)) // 4)
-
-        def _run_secondary() -> LLMResult:
+        try:
             res = self._call_single(
                 candidate=secondary,
                 route_cfg=route_cfg,
@@ -621,16 +508,37 @@ class LLMRouter:
                 json_schema=json_schema,
                 max_tokens=max_tokens,
                 stop=stop,
-                timeout_s=rem_after_hedge,
+                timeout_s=timeout_s,
                 early_abort_check=early_abort_check,
-                cancel_event=cancel_secondary,
-                usage_lock=secondary_usage_lock,
-                usage_recorded=secondary_usage_recorded,
             )
-            res.hedged = True
-            return res
+            return res, True, False
+        except LLMError as sec_exc:
+            self._handle_provider_error(sec_exc)
+            raise
+        except Exception as sec_exc:
+            wrapped = LLMServerError(
+                str(sec_exc), provider=secondary.provider, model=secondary.model
+            )
+            self._handle_provider_error(wrapped)
+            raise wrapped from sec_exc
 
-        fut_secondary: Future[LLMResult] = executor.submit(_run_secondary)
+    def _race_hedged_futures(
+        self,
+        *,
+        fut_primary: Future[LLMResult],
+        fut_secondary: Future[LLMResult],
+        primary: RouteCandidate,
+        secondary: RouteCandidate,
+        cancel_primary: threading.Event,
+        cancel_secondary: threading.Event,
+        primary_usage_lock: threading.Lock,
+        primary_usage_recorded: list[bool],
+        secondary_usage_lock: threading.Lock,
+        secondary_usage_recorded: list[bool],
+        deadline: float,
+        est_in_tokens: int,
+        post_guard: Callable[[LLMResult], bool] | None,
+    ) -> tuple[LLMResult, bool, bool]:
         slot_by_future: dict[Future[LLMResult], tuple[RouteCandidate, threading.Event]] = {
             fut_primary: (primary, cancel_primary),
             fut_secondary: (secondary, cancel_secondary),
@@ -654,7 +562,6 @@ class LLMRouter:
                 primary_usage_recorded,
             ),
         }
-
         pending: set[Future[LLMResult]] = {fut_primary, fut_secondary}
         last_err: LLMError | None = None
 
@@ -687,3 +594,131 @@ class LLMRouter:
         if last_err is not None:
             raise last_err
         raise LLMTimeoutError("Both hedged providers failed", provider=primary.provider, model=primary.model)
+
+    def _call_with_hedge(
+        self,
+        *,
+        primary: RouteCandidate,
+        secondary: RouteCandidate,
+        route_cfg: ModeRouteConfig,
+        system: str,
+        user: str,
+        json_schema: dict[str, Any] | None,
+        max_tokens: int,
+        stop: list[str] | None,
+        remaining_s: float,
+        early_abort_check: EarlyAbortCheck | None,
+        post_guard: Callable[[LLMResult], bool] | None = None,
+    ) -> tuple[LLMResult, bool, bool]:
+        """
+        Launch `primary`. If `hedge.trigger == "first_token"`, wait `after_ms` for `first_token_event`.
+        If `hedge.trigger == "full_response"`, wait `after_ms` for primary completion.
+        If the trigger hasn't fired in time, launch `secondary` in parallel and return the first
+        guard-passing winner.
+        Returns `(result, secondary_tried, guard_verified)`.
+        """
+        deadline = time.perf_counter() + remaining_s
+        hedge_delay_s = route_cfg.hedge.after_ms / 1000.0
+        trigger_event = threading.Event()
+        cancel_primary = threading.Event()
+        cancel_secondary = threading.Event()
+        primary_usage_lock = threading.Lock()
+        primary_usage_recorded = [False]
+        secondary_usage_lock = threading.Lock()
+        secondary_usage_recorded = [False]
+
+        fut_primary: Future[LLMResult] = self._hedge_executor.submit(
+            self._call_single,
+            candidate=primary,
+            route_cfg=route_cfg,
+            system=system,
+            user=user,
+            json_schema=json_schema,
+            max_tokens=max_tokens,
+            stop=stop,
+            timeout_s=remaining_s,
+            early_abort_check=early_abort_check,
+            on_first_token=trigger_event.set if route_cfg.hedge.trigger == "first_token" else None,
+            cancel_event=cancel_primary,
+            usage_lock=primary_usage_lock,
+            usage_recorded=primary_usage_recorded,
+        )
+        fut_primary.add_done_callback(lambda _: trigger_event.set())
+        fired_in_time = trigger_event.wait(timeout=min(hedge_delay_s, max(0.05, deadline - time.perf_counter())))
+
+        # Case 1 & 2: Primary already finished OR first token arrived in time during streaming
+        if fut_primary.done() or (fired_in_time and route_cfg.hedge.trigger == "first_token"):
+            was_done = fut_primary.done()
+            try:
+                timeout_opt = None if was_done else max(0.05, deadline - time.perf_counter())
+                return fut_primary.result(timeout=timeout_opt), False, False
+            except Exception as exc:
+                if not was_done:
+                    cancel_primary.set()
+                err = (
+                    exc
+                    if isinstance(exc, LLMError)
+                    else (
+                        LLMServerError(str(exc), provider=primary.provider, model=primary.model)
+                        if was_done
+                        else LLMTimeoutError(
+                            f"Primary {primary.provider}/{primary.model} stalled after first token",
+                            provider=primary.provider,
+                            model=primary.model,
+                        )
+                    )
+                )
+                self._handle_provider_error(err)
+                rem = deadline - time.perf_counter()
+                if rem <= 0.05:
+                    raise err from exc
+                return self._failover_secondary_candidate(
+                    secondary=secondary,
+                    route_cfg=route_cfg,
+                    system=system,
+                    user=user,
+                    json_schema=json_schema,
+                    max_tokens=max_tokens,
+                    stop=stop,
+                    timeout_s=rem,
+                    early_abort_check=early_abort_check,
+                )
+
+        # Case 3: Hedge delay elapsed without first token / full response -> launch secondary in parallel
+        rem_after_hedge = max(0.05, deadline - time.perf_counter())
+        est_in_tokens = max(16, (len(system) + len(user)) // 4)
+
+        def _run_secondary() -> LLMResult:
+            res = self._call_single(
+                candidate=secondary,
+                route_cfg=route_cfg,
+                system=system,
+                user=user,
+                json_schema=json_schema,
+                max_tokens=max_tokens,
+                stop=stop,
+                timeout_s=rem_after_hedge,
+                early_abort_check=early_abort_check,
+                cancel_event=cancel_secondary,
+                usage_lock=secondary_usage_lock,
+                usage_recorded=secondary_usage_recorded,
+            )
+            res.hedged = True
+            return res
+
+        fut_secondary: Future[LLMResult] = self._hedge_executor.submit(_run_secondary)
+        return self._race_hedged_futures(
+            fut_primary=fut_primary,
+            fut_secondary=fut_secondary,
+            primary=primary,
+            secondary=secondary,
+            cancel_primary=cancel_primary,
+            cancel_secondary=cancel_secondary,
+            primary_usage_lock=primary_usage_lock,
+            primary_usage_recorded=primary_usage_recorded,
+            secondary_usage_lock=secondary_usage_lock,
+            secondary_usage_recorded=secondary_usage_recorded,
+            deadline=deadline,
+            est_in_tokens=est_in_tokens,
+            post_guard=post_guard,
+        )

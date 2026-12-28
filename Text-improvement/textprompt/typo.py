@@ -485,7 +485,16 @@ class TypoEngine:
         return ["symspell_json_v3", str(dict_file or ""), main_mtime, extra_sig, seed_digest]
 
     @staticmethod
-    def _load_symspell_from_json(cache_path: Path, expected_sig: list[Any]) -> SymSpell | None:
+    def _supports_symspell_fast_cache(sym: SymSpell) -> bool:
+        """Return True when `symspellpy` exposes the internal `_words`/`_deletes`/`_max_length` layout."""
+        return (
+            isinstance(getattr(sym, "_words", None), dict)
+            and isinstance(getattr(sym, "_deletes", None), dict)
+            and isinstance(getattr(sym, "_max_length", None), int)
+        )
+
+    @classmethod
+    def _load_symspell_from_json(cls, cache_path: Path, expected_sig: list[Any]) -> SymSpell | None:
         """Safely hydrate a SymSpell index from pure JSON data (zero arbitrary code execution)."""
         with cache_path.open("r", encoding="utf-8") as fh:
             raw = json.load(fh)
@@ -494,30 +503,44 @@ class TypoEngine:
         words = raw.get("words")
         deletes = raw.get("deletes")
         max_len = raw.get("max_length")
-        if not isinstance(words, dict) or not isinstance(deletes, dict) or not isinstance(max_len, int):
+        if not isinstance(words, dict):
             return None
 
         sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
-        sym._words = {str(k): int(v) for k, v in words.items()}
-        del_map: defaultdict[str, list[str]] = defaultdict(list)
-        for k, v in deletes.items():
-            if isinstance(v, list):
-                del_map[str(k)] = [str(item) for item in v]
-        sym._deletes = del_map
-        sym._max_length = max_len
+        if isinstance(deletes, dict) and isinstance(max_len, int) and cls._supports_symspell_fast_cache(sym):
+            sym._words = {str(k): int(v) for k, v in words.items()}
+            del_map: defaultdict[str, list[str]] = defaultdict(list)
+            for k, v in deletes.items():
+                if isinstance(v, list):
+                    del_map[str(k)] = [str(item) for item in v]
+            sym._deletes = del_map
+            sym._max_length = max_len
+            return sym
+
+        # Public-API fallback when cache only stores words or a future symspellpy renames internals
+        for word, freq in words.items():
+            sym.create_dictionary_entry(str(word), int(freq))
         return sym
 
-    @staticmethod
-    def _save_symspell_to_json(cache_path: Path, expected_sig: list[Any], sym: SymSpell) -> None:
+    @classmethod
+    def _save_symspell_to_json(cls, cache_path: Path, expected_sig: list[Any], sym: SymSpell) -> None:
         """Atomically persist pure SymSpell dictionary data to JSON via a unique temp file."""
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        # Pass underlying dicts directly to json.dump to avoid duplicating >1M delete entries in RAM
-        payload = {
-            "sig": expected_sig,
-            "max_length": int(sym._max_length),
-            "words": sym._words,
-            "deletes": sym._deletes,
-        }
+        if cls._supports_symspell_fast_cache(sym):
+            # Pass underlying dicts directly to json.dump to avoid duplicating >1M delete entries in RAM
+            payload: dict[str, Any] = {
+                "sig": expected_sig,
+                "max_length": int(sym._max_length),
+                "words": sym._words,
+                "deletes": sym._deletes,
+            }
+        else:
+            payload = {
+                "sig": expected_sig,
+                "max_length": None,
+                "words": dict(sym.words),
+                "deletes": None,
+            }
         tmp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -782,6 +805,60 @@ class TypoEngine:
         pieces.append(masked_text[last_idx:])
         return "".join(pieces), unresolved_typos
 
+    def _evaluate_matches(
+        self,
+        matches: list[re.Match[str]],
+        sym: SymSpell,
+        non_ascii_count: int,
+        *,
+        vocab_known: frozenset[str] | set[str],
+        shorthand_keys: frozenset[str] | set[str],
+    ) -> tuple[dict[int, tuple[str | None, bool]], int, int, int, int]:
+        """Classify each word match and return `(decisions, candidate, foreign, unknown, weak)`."""
+        candidate_count = non_ascii_count
+        truly_foreign_count = non_ascii_count
+        raw_unknown_count = non_ascii_count
+        weak_english_count = non_ascii_count
+        decisions: dict[int, tuple[str | None, bool]] = {}
+
+        for idx, m in enumerate(matches):
+            tok = m.group(1)
+            # Skip words with inner capitals (e.g. camelCase / PascalCase) or <= 2 chars
+            if len(tok) <= 2 or any(c.isupper() for c in tok[1:]):
+                continue
+            candidate_count += 1
+            low = tok.lower().replace("’", "'")
+            if self._is_known_word(
+                low, sym=sym, vocab_known=vocab_known, shorthand_keys=shorthand_keys
+            ):
+                if self._is_weak_known_word(
+                    low, sym, vocab_known=vocab_known, shorthand_keys=shorthand_keys
+                ):
+                    weak_english_count += 1
+                continue
+            if low in _EXACT_COMMON_TYPOS:
+                rep = _match_case(tok, _EXACT_COMMON_TYPOS[low])
+                decisions[idx] = (rep.replace("'", "’") if "’" in tok else rep, False)
+                continue
+
+            raw_unknown_count += 1
+            replacement, is_unresolved, is_foreign, is_weak = (
+                self._lookup_apostrophe_token(tok, low, sym)
+                if "'" in low
+                else self._lookup_plain_token(tok, low, sym)
+            )
+            decisions[idx] = (replacement, is_unresolved)
+            truly_foreign_count += int(is_foreign)
+            weak_english_count += int(is_weak)
+
+        return (
+            decisions,
+            candidate_count,
+            truly_foreign_count,
+            raw_unknown_count,
+            weak_english_count,
+        )
+
     def process_masked_text(
         self,
         masked_text: str,
@@ -824,45 +901,19 @@ class TypoEngine:
                 shorthand_keys=shorthand_keys,
             )
 
-        candidate_count = len(non_ascii_words)
-        truly_foreign_count = len(non_ascii_words)
-        raw_unknown_count = len(non_ascii_words)
-        weak_english_count = len(non_ascii_words)
-        decisions: dict[int, tuple[str | None, bool]] = {}
-
-        for idx, m in enumerate(matches):
-            tok = m.group(1)
-            # Skip words with inner capitals (e.g. camelCase / PascalCase) or <= 2 chars
-            if len(tok) <= 2 or any(c.isupper() for c in tok[1:]):
-                continue
-            candidate_count += 1
-            low = tok.lower().replace("’", "'")
-            if self._is_known_word(
-                low, sym=sym, vocab_known=vocab_known, shorthand_keys=shorthand_keys
-            ):
-                if self._is_weak_known_word(
-                    low, sym, vocab_known=vocab_known, shorthand_keys=shorthand_keys
-                ):
-                    weak_english_count += 1
-                continue
-            if low in _EXACT_COMMON_TYPOS:
-                rep = _match_case(tok, _EXACT_COMMON_TYPOS[low])
-                if "’" in tok:
-                    rep = rep.replace("'", "’")
-                decisions[idx] = (rep, False)
-                continue
-
-            raw_unknown_count += 1
-            replacement, is_unresolved, is_foreign, is_weak = (
-                self._lookup_apostrophe_token(tok, low, sym)
-                if "'" in low
-                else self._lookup_plain_token(tok, low, sym)
-            )
-            decisions[idx] = (replacement, is_unresolved)
-            if is_foreign:
-                truly_foreign_count += 1
-            if is_weak:
-                weak_english_count += 1
+        (
+            decisions,
+            candidate_count,
+            truly_foreign_count,
+            raw_unknown_count,
+            weak_english_count,
+        ) = self._evaluate_matches(
+            matches,
+            sym,
+            len(non_ascii_words),
+            vocab_known=vocab_known,
+            shorthand_keys=shorthand_keys,
+        )
 
         if self._is_non_english(
             candidate_count, truly_foreign_count, raw_unknown_count, weak_english_count

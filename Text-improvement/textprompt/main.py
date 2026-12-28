@@ -171,11 +171,24 @@ class TextPromptOrchestrator:
             ui_runner=self.overlay.run_on_ui_thread,
             on_vocab_added=self._on_vocabulary_word_added,
             before_vocab_write=lambda: self.watcher.suppress_file("vocabulary.txt"),
+            get_hotkeys=self._get_hotkeys_snapshot,
         )
         self.watcher = ConfigWatcher(
             project_dir=self.project_dir,
             on_file_changed=self._on_watched_file_changed,
         )
+
+    def _get_hotkeys_snapshot(self) -> dict[str, str]:
+        with self._reload_lock:
+            hk = self.settings.hotkeys
+            return {
+                "run_active": hk.run_active,
+                "mode_1": hk.mode_1,
+                "mode_2": hk.mode_2,
+                "mode_3": hk.mode_3,
+                "cycle_mode": hk.cycle_mode,
+                "undo_last": hk.undo_last,
+            }
 
     def _get_last_telemetry_snapshot(self) -> dict[str, str]:
         with self._telemetry_lock:

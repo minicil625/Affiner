@@ -20,7 +20,7 @@ from PIL import Image
 
 from promptcore.desktop.dialogs import prompt_add_vocabulary_word as _shared_prompt_add_vocab
 from promptcore.desktop.dialogs import prompt_manage_api_keys as _shared_prompt_manage_keys
-from promptcore.desktop.tray import BaseTrayApp, draw_badge_icon
+from promptcore.desktop.tray import BaseTrayApp, draw_badge_icon, format_menu_shortcut_caption
 from voiceprompt.wizard import (
     is_start_with_windows_enabled,
     run_first_run_wizard_if_needed,
@@ -114,6 +114,7 @@ class TrayApp(BaseTrayApp[TrayState]):
         get_idle_state: Callable[[], TrayState] | None = None,
         pause_recorder: Callable[[], None] | None = None,
         resume_recorder: Callable[[], None] | None = None,
+        get_hotkeys: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         self.get_active_mode = get_active_mode
         self.set_active_mode = set_active_mode
@@ -138,6 +139,7 @@ class TrayApp(BaseTrayApp[TrayState]):
         self.before_config_write = before_config_write
         self.pause_recorder = pause_recorder
         self.resume_recorder = resume_recorder
+        self.get_hotkeys = get_hotkeys
 
         idle_fn = get_idle_state or (
             lambda: "offline" if (not self.get_privacy_flags()[0] and not self.get_privacy_flags()[1]) else "idle"
@@ -148,6 +150,10 @@ class TrayApp(BaseTrayApp[TrayState]):
             get_idle_state=idle_fn,
             ui_runner=ui_runner,
         )
+
+    def _menu_caption(self, base_label: str, hotkey_key: str, default_shortcut: str) -> str:
+        hotkeys = self.get_hotkeys() if self.get_hotkeys is not None else {}
+        return format_menu_shortcut_caption(base_label, hotkeys.get(hotkey_key, default_shortcut))
 
     def _create_icon_image(self, state: TrayState) -> Image.Image:
         return create_tray_icon_image(state)
@@ -189,19 +195,19 @@ class TrayApp(BaseTrayApp[TrayState]):
 
         return Menu(
             MenuItem(
-                "Mode 1: Clean Only (Ctrl+Alt+Shift+1)",
+                lambda _: self._menu_caption("Mode 1: Clean Only", "mode_1", "ctrl+alt+shift+1"),
                 lambda _i, _m: self.set_active_mode("clean_only"),
                 checked=lambda _: self.get_active_mode() == "clean_only",
                 radio=True,
             ),
             MenuItem(
-                "Mode 2: Clean + Improved (Ctrl+Alt+Shift+2)",
+                lambda _: self._menu_caption("Mode 2: Clean + Improved", "mode_2", "ctrl+alt+shift+2"),
                 lambda _i, _m: self.set_active_mode("clean_plus_improved"),
                 checked=lambda _: self.get_active_mode() == "clean_plus_improved",
                 radio=True,
             ),
             MenuItem(
-                "Mode 3: Structured JSON (Ctrl+Alt+Shift+3)",
+                lambda _: self._menu_caption("Mode 3: Structured JSON", "mode_3", "ctrl+alt+shift+3"),
                 lambda _i, _m: self.set_active_mode("structured_json"),
                 checked=lambda _: self.get_active_mode() == "structured_json",
                 radio=True,
@@ -259,7 +265,10 @@ class TrayApp(BaseTrayApp[TrayState]):
                 ),
             ),
             Menu.SEPARATOR,
-            MenuItem("Re-run Last Transcript (Ctrl+Alt+Shift+R)", lambda _i, _m: self.on_rerun_last()),
+            MenuItem(
+                lambda _: self._menu_caption("Re-run Last Transcript", "rerun_last", "ctrl+alt+shift+r"),
+                lambda _i, _m: self.on_rerun_last(),
+            ),
             MenuItem(
                 "Add Word to Vocabulary…",
                 lambda _i, _m: prompt_add_vocabulary_word(

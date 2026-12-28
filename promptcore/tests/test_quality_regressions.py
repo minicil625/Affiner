@@ -966,5 +966,115 @@ def test_phase4_secrets_generation_race_net_headers_keys_and_redaction(
     assert "REDACTED" in redacted
 
 
+def test_secondary_sounds_player_and_shortcut_label_formatting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    from promptcore.desktop import sounds as sounds_mod
+    from promptcore.desktop.tray import format_menu_shortcut_caption, format_shortcut_label
+
+    # 1. Shortcut label formatting
+    assert format_shortcut_label("ctrl+alt+1") == "Ctrl+Alt+1"
+    assert format_shortcut_label("ctrl+alt+shift+space") == "Ctrl+Alt+Shift+Space"
+    assert format_shortcut_label("right_ctrl") == "Right Ctrl"
+    assert format_shortcut_label("mouse_x1") == "Mouse X1"
+    assert format_shortcut_label("ctrl+f12") == "Ctrl+F12"
+    assert format_shortcut_label("") == ""
+    assert format_menu_shortcut_caption("Mode 1: Clean Only", "ctrl+alt+9") == "Mode 1: Clean Only (Ctrl+Alt+9)"
+    assert format_menu_shortcut_caption("Mode 1: Clean Only", "") == "Mode 1: Clean Only"
+
+    # 2. WAV synthesis produces valid RIFF/WAVE bytes
+    wav = sounds_mod._build_sine_wav(523.25, duration_ms=45, volume=0.18)
+    assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE"
+    assert len(wav) > 44
+
+    # 3. SoundPlayer respects enabled/done_sound flags and invokes winsound.PlaySound on Windows
+    played: list[tuple[bytes, int]] = []
+    fake_winsound = types.SimpleNamespace(
+        SND_MEMORY=1,
+        SND_ASYNC=2,
+        SND_NODEFAULT=4,
+        PlaySound=lambda data, flags: played.append((data, flags)),
+    )
+    monkeypatch.setattr(sounds_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(sounds_mod, "winsound", fake_winsound, raising=False)
+
+    player = sounds_mod.SoundPlayer(enabled=True, done_sound=False)
+    player.play_record_start()
+    player.play_record_stop()
+    player.play_mode_switch("clean_plus_improved")
+    player.play_done()  # suppressed because done_sound=False
+    player.play_error()
+    assert len(played) == 4
+    assert all(flags == (1 | 2 | 4) for _, flags in played)
+
+    player.done_sound = True
+    player.play_done()
+    assert len(played) == 5
+
+    player.enabled = False
+    player.play_error()
+    assert len(played) == 5
+
+
+def test_secondary_openai_compat_http_status_variants() -> None:
+    import httpx
+
+    from promptcore.llm.base import (
+        LLMAuthError,
+        LLMError,
+        LLMModelNotFoundError,
+        LLMRateLimitError,
+        LLMServerError,
+    )
+    from promptcore.llm.net import ConnectionManager
+    from promptcore.llm.openai_compat import OpenAICompatibleBackend
+
+    def _call(status: int, *, headers: dict[str, str] | None = None, stream: bool = False) -> None:
+        cm = ConnectionManager(key_getter=lambda _: "gsk_test_key_1234567890")
+        cm._clients["groq"] = httpx.Client(
+            base_url="https://api.groq.com/openai/v1",
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(status, headers=headers or {}, text=f"err {status}")
+            ),
+        )
+        backend = OpenAICompatibleBackend(conn_manager=cm, key_getter=lambda _: "gsk_test_key_1234567890")
+        try:
+            backend.generate("sys", "usr", provider="groq", model="llama-3.1-8b", stream=stream)
+        finally:
+            backend.close()
+
+    for stream_flag in (False, True):
+        with pytest.raises(LLMAuthError) as exc_401:
+            _call(401, stream=stream_flag)
+        assert exc_401.value.status_code == 401
+
+        with pytest.raises(LLMAuthError) as exc_403:
+            _call(403, stream=stream_flag)
+        assert exc_403.value.status_code == 403
+
+        with pytest.raises(LLMModelNotFoundError) as exc_404:
+            _call(404, stream=stream_flag)
+        assert exc_404.value.status_code == 404
+
+        with pytest.raises(LLMRateLimitError) as exc_429:
+            _call(429, headers={"retry-after": "12s"}, stream=stream_flag)
+        assert exc_429.value.retry_after_s == pytest.approx(12.0)
+
+        with pytest.raises(LLMRateLimitError) as exc_429_inf:
+            _call(429, headers={"retry-after": "inf"}, stream=stream_flag)
+        assert exc_429_inf.value.retry_after_s == 60.0
+
+        with pytest.raises(LLMServerError) as exc_503:
+            _call(503, stream=stream_flag)
+        assert exc_503.value.status_code == 503
+
+        with pytest.raises(LLMError) as exc_400:
+            _call(400, stream=stream_flag)
+        assert exc_400.value.status_code == 400
+
+
+
 
 
