@@ -126,7 +126,6 @@ def test_mode2_renders_enhanced_prompt_only_with_unmasked_spans(tmp_path: Path) 
 
     def _mode2_llm(**kwargs: Any) -> LLMResult:
         payload = {
-            "clean": "Fix the bug in ⟦0⟧.",
             "enhanced": "Diagnose and fix the bug in ⟦0⟧, adding unit tests to verify the fix.",
         }
         return LLMResult(text=json.dumps(payload), provider=kwargs["provider"], model=kwargs["model"])

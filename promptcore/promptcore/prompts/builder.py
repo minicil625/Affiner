@@ -107,40 +107,34 @@ def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str
         shared = [
             (
                 _u("fix the memory leak in ⟦0⟧ when closing websocket connections"),
-                ('{"clean": "Fix the memory leak in ⟦0⟧ when closing WebSocket connections.", '
-                '"enhanced": "Identify and fix the memory leak in ⟦0⟧ triggered when WebSocket connections close. '
+                ('{"enhanced": "Identify and fix the memory leak in ⟦0⟧ triggered when WebSocket connections close. '
                 'Ensure all event listeners, background tasks, and buffers associated with the session are deterministically '
                 'cleaned up in a `finally` block, and explain the root cause."}'),
             ),
             (
                 _u("how do I index a JSONB column in postgres", "PostgreSQL"),
-                ('{"clean": "How do I index a JSONB column in PostgreSQL?", '
-                '"enhanced": "Explain how to create and query an index (such as a GIN or expression index) on a `JSONB` '
+                ('{"enhanced": "Explain how to create and query an index (such as a GIN or expression index) on a `JSONB` '
                 'column in PostgreSQL. Provide concrete SQL DDL examples, query operators that utilize the index, '
                 'and guidance on when to choose `jsonb_ops` vs `jsonb_path_ops`."}'),
             ),
             (
                 _u("write a python script to parse ⟦0⟧ wait no parse ⟦1⟧ instead", "Python"),
-                ('{"clean": "Write a Python script to parse ⟦1⟧.", '
-                '"enhanced": "Write a clean, well-typed Python script to parse ⟦1⟧. Include graceful error handling '
+                ('{"enhanced": "Write a clean, well-typed Python script to parse ⟦1⟧. Include graceful error handling '
                 'for malformed input or missing files, and return the parsed records in a structured format."}'),
             ),
             (
                 _u("Optimize the SQL query in ⟦0⟧ to avoid N+1 selects.", "SQL"),
-                ('{"clean": "Optimize the SQL query in ⟦0⟧ to avoid N+1 selects.", '
-                '"enhanced": "Refactor the SQL query and data-fetching logic in ⟦0⟧ to eliminate N+1 query overhead '
+                ('{"enhanced": "Refactor the SQL query and data-fetching logic in ⟦0⟧ to eliminate N+1 query overhead '
                 'by using joins or batch loading. Preserve existing return types and edge-case behavior."}'),
             ),
             (
                 _u("add unit tests for ⟦0⟧ with pytest", "pytest"),
-                ('{"clean": "Add unit tests for ⟦0⟧ with pytest.", '
-                '"enhanced": "Write comprehensive `pytest` unit tests for ⟦0⟧ covering happy paths, boundary conditions, '
+                ('{"enhanced": "Write comprehensive `pytest` unit tests for ⟦0⟧ covering happy paths, boundary conditions, '
                 'and error cases. Use fixtures or mocks for external dependencies to keep tests fast and deterministic."}'),
             ),
             (
                 _u("review this checklist:\n- auth middleware\n- rate limiter"),
-                ('{"clean": "Review this checklist:\\n- Authentication middleware\\n- Rate limiter", '
-                '"enhanced": "Review the following components for correctness, security, and edge cases:\\n'
+                ('{"enhanced": "Review the following components for correctness, security, and edge cases:\\n'
                 '- Authentication middleware\\n- Rate limiter\\nHighlight any vulnerabilities or failure modes and suggest fixes."}'),
             ),
         ]
@@ -148,14 +142,12 @@ def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str
             specific = [
                 (
                     _u("pls refactor ⟦0⟧ to use pydantic v2 models", "Pydantic"),
-                    ('{"clean": "Please refactor ⟦0⟧ to use Pydantic v2 models.", '
-                    '"enhanced": "Refactor ⟦0⟧ to use Pydantic v2 `BaseModel` schemas, replacing deprecated v1 validators '
+                    ('{"enhanced": "Refactor ⟦0⟧ to use Pydantic v2 `BaseModel` schemas, replacing deprecated v1 validators '
                     'and config classes with `field_validator` and `ConfigDict` while preserving validation behavior."}'),
                 ),
                 (
                     _u("tolong buatkan endpoint login di ⟦0⟧ menggunakan FastAPI", "FastAPI"),
-                    ('{"clean": "Tolong buatkan endpoint login di ⟦0⟧ menggunakan FastAPI.", '
-                    '"enhanced": "Buatkan endpoint login yang aman di ⟦0⟧ menggunakan FastAPI, lengkap dengan validasi request '
+                    ('{"enhanced": "Buatkan endpoint login yang aman di ⟦0⟧ menggunakan FastAPI, lengkap dengan validasi request '
                     'schema, penanganan error HTTP yang tepat, serta pembuatan token autentikasi."}'),
                 ),
             ]
@@ -163,14 +155,12 @@ def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str
             specific = [
                 (
                     _u("add retry logic to ⟦0⟧ with exponential back off"),
-                    ('{"clean": "Add retry logic to ⟦0⟧ with exponential backoff.", '
-                    '"enhanced": "Implement retry logic with exponential backoff and jitter in ⟦0⟧ for transient failures. '
+                    ('{"enhanced": "Implement retry logic with exponential backoff and jitter in ⟦0⟧ for transient failures. '
                     'Make maximum attempts and timeout configurable, and avoid retrying non-retryable client errors."}'),
                 ),
                 (
                     _u("migrate our state management in ⟦0⟧ to react query", "React"),
-                    ('{"clean": "Migrate our state management in ⟦0⟧ to React Query.", '
-                    '"enhanced": "Refactor data fetching and state management in ⟦0⟧ to use React Query, handling loading, '
+                    ('{"enhanced": "Refactor data fetching and state management in ⟦0⟧ to use React Query, handling loading, '
                     'error, and cache invalidation states cleanly."}'),
                 ),
             ]
@@ -282,7 +272,6 @@ def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str
 def build_system_prompt(
     mode: ModeName,
     input_type: InputType = "typed",
-    clean_already_done: bool = False,
     include_examples: bool = True,
 ) -> str:
     """
@@ -293,12 +282,6 @@ def build_system_prompt(
     """
     base_md = (_PROMPTS_DIR / "system_base.md").read_text(encoding="utf-8").strip()
     mode_md = (_PROMPTS_DIR / f"{mode}.md").read_text(encoding="utf-8").strip()
-
-    if mode == "clean_plus_improved" and clean_already_done:
-        mode_md += (
-            "\nNOTE: The input has already been deterministically cleaned. "
-            'You may leave `"clean"` empty (`""`) and focus on generating `"enhanced"`.'
-        )
 
     sections = [base_md, _CONTEXT_LINE[input_type], mode_md]
     if include_examples:

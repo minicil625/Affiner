@@ -57,13 +57,13 @@ MODE_CYCLE_ORDER: Final[tuple[ModeName, ...]] = (
 
 MODE_LABELS: Final[dict[ModeName, str]] = {
     "clean_only": "Mode 1: Clean Only",
-    "clean_plus_improved": "Mode 2: Clean + Improved",
+    "clean_plus_improved": "Mode 2: Enhanced Prompt",
     "structured_json": "Mode 3: Structured JSON",
 }
 
 MODE_PROGRESS_TEXT: Final[dict[ModeName, str]] = {
     "clean_only": "Cleaning…",
-    "clean_plus_improved": "Cleaning & Improving…",
+    "clean_plus_improved": "Improving…",
     "structured_json": "Structuring JSON…",
 }
 

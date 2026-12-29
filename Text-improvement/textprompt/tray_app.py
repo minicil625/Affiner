@@ -182,7 +182,7 @@ class TrayApp(BaseTrayApp[TrayState]):
                 radio=True,
             ),
             MenuItem(
-                lambda _: self._menu_caption("Mode 2: Clean + Improved", "mode_2", "ctrl+alt+2"),
+                lambda _: self._menu_caption("Mode 2: Enhanced Prompt", "mode_2", "ctrl+alt+2"),
                 lambda _i, _m: self.set_active_mode("clean_plus_improved"),
                 checked=lambda _: self.get_active_mode() == "clean_plus_improved",
                 radio=True,

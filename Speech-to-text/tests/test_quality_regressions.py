@@ -655,7 +655,7 @@ def test_voiceprompt_single_call_guards_and_stt_error_reporting(
         gem_bad_m2 = _FakeGemini(
             SingleCallResult(
                 transcript="fix bug in app.py",
-                output='{"clean": "Sure, here is the cleaned text: fix bug in app.py", "enhanced": "Fix the bug in app.py."}',
+                output='{"enhanced": "Sure, here is the enhanced prompt: Fix the bug in app.py."}',
                 model="gemini-2.5-flash-lite",
                 ms=120.0,
             )
@@ -865,7 +865,7 @@ def test_phase4_gemini_audio_schema_usage_and_http2_fallback(
         c.close()
 
     # 2. transcribe() captures usageMetadata tokens; transcribe_and_refine(mode=clean_plus_improved)
-    #    sends structured {clean, enhanced} schema and sentence_punctuation="never" instruction
+    #    sends structured {enhanced} schema and sentence_punctuation="never" instruction
     captured_payloads: list[dict[str, Any]] = []
 
     def _handler(req: httpx.Request) -> httpx.Response:
@@ -875,7 +875,7 @@ def test_phase4_gemini_audio_schema_usage_and_http2_fallback(
             resp_text = json.dumps(
                 {
                     "transcript": "fix auth",
-                    "output": {"clean": "fix auth", "enhanced": "Fix authentication middleware"},
+                    "output": {"enhanced": "Fix authentication middleware"},
                 }
             )
         else:
@@ -906,10 +906,10 @@ def test_phase4_gemini_audio_schema_usage_and_http2_fallback(
         )
         assert sc_res.input_tokens == 123 and sc_res.output_tokens == 45
         assert sc_res.transcript == "fix auth"
-        assert json.loads(sc_res.output)["clean"] == "fix auth"
+        assert json.loads(sc_res.output)["enhanced"] == "Fix authentication middleware"
         sc_payload = captured_payloads[-1]
         schema = sc_payload["generationConfig"]["responseSchema"]
-        assert set(schema["properties"]["output"]["required"]) == {"clean", "enhanced"}
+        assert set(schema["properties"]["output"]["required"]) == {"enhanced"}
         prompt_text = sc_payload["contents"][0]["parts"][1]["text"]
         assert "trailing sentence-ending punctuation" in prompt_text.lower()
     finally:

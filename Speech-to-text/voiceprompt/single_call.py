@@ -66,12 +66,9 @@ def _validate_single_call_output(
         enh_words = len(parsed_m2.enhanced.split())
         if enh_words == 0 or enh_words > 150 or is_answering_prefix(parsed_m2.enhanced):
             return None
-        clean_part = parsed_m2.clean.strip() or pipe_res.text
-        if is_answering_prefix(clean_part):
+        if any(span not in parsed_m2.enhanced for span in pipe_res.spans):
             return None
-        if any(span not in clean_part for span in pipe_res.spans):
-            return None
-        return render_mode2_output(clean_part, parsed_m2.enhanced)
+        return render_mode2_output(parsed_m2.enhanced, fallback=pipe_res.text)
 
     if mode == "structured_json":
         parsed_obj = extract_json_object(raw_output)

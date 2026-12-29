@@ -15,11 +15,9 @@ from pydantic import BaseModel, Field
 
 class CleanImproved(BaseModel):
     """
-    Mode 2 schema (§4.10).
-    When the local fast path already produced `clean`, only `enhanced` is required from the LLM.
+    Mode 2 schema: returns only the enhanced prompt ready to paste directly.
     """
 
-    clean: str = ""
     enhanced: str
 
 
@@ -36,12 +34,12 @@ class StructuredPrompt(BaseModel):
     expected_output: str = ""
 
 
-def render_mode2_output(clean: str, enhanced: str) -> str:
+def render_mode2_output(enhanced: str, fallback: str = "") -> str:
     """
     Render Mode 2 output as the enhanced prompt directly (no double-paste).
-    Falls back to `clean` if `enhanced` is unexpectedly blank.
+    Falls back to `fallback` if `enhanced` is unexpectedly blank.
     """
-    return enhanced.strip() or clean.strip()
+    return enhanced.strip() or fallback.strip()
 
 
 def render_mode3_output(

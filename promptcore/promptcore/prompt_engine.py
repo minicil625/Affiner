@@ -4,7 +4,7 @@ Coordinates:
   - Deterministic masking & rule pipeline (`RulePipeline`)
   - Mode 1 fast-path evaluation (`FastPathSignals`)
   - Streaming early-abort & post-generation safety guards (§4.11)
-  - Mode 2 `{clean, enhanced}` rendering and fast-path optimization
+  - Mode 2 `{enhanced}` rendering and guard validation
   - Mode 3 `StructuredPrompt` validation and 1-step repair retry on the next provider
   - Long-input chunking (> 150 words) and 256-entry LRU caching
 """
@@ -563,14 +563,9 @@ class PromptEngine:
         t_start: float,
     ) -> ProcessResult:
         t_llm0 = time.perf_counter()
-        fast_clean_ok = pipe_res.signals.can_take_fast_path(
-            enabled=self.settings.modes.fast_path,
-            strictness=self.settings.modes.fast_path_strictness,
-        )
         system_prompt = build_system_prompt(
             "clean_plus_improved",
             self.input_type,
-            clean_already_done=fast_clean_ok,
         )
         user_msg = build_user_message(pipe_res.masked_text, self.input_type, pipe_res.vocab_hints)
         schema = CleanImproved.model_json_schema()
@@ -588,15 +583,11 @@ class PromptEngine:
                 return False
             if is_answering_prefix(parsed.enhanced):
                 return False
-            # Reject empty or answering-prefix `clean` when the LLM was asked to clean the text
-            clean_stripped = parsed.clean.strip()
-            if not fast_clean_ok and (not clean_stripped or is_answering_prefix(clean_stripped)):
-                return False
             # Verify no unknown placeholders were hallucinated
             for m in PLACEHOLDER_RE.findall(parsed.enhanced):
                 if int(m) >= len(pipe_res.spans):
                     return False
-            return not (clean_stripped and not verify(parsed.clean, pipe_res.spans))
+            return True
 
         try:
             llm_res = self.router.route(
@@ -608,13 +599,8 @@ class PromptEngine:
                 post_guard=_validate_mode2,
             )
             parsed = CleanImproved.model_validate(extract_json_object(llm_res.text))
-            clean_part = (
-                pipe_res.text
-                if (fast_clean_ok or not parsed.clean.strip())
-                else unmask(parsed.clean, pipe_res.spans)
-            )
             enhanced_part = unmask(parsed.enhanced, pipe_res.spans)
-            rendered = render_mode2_output(clean_part, enhanced_part)
+            rendered = render_mode2_output(enhanced_part, fallback=pipe_res.text)
             llm_s = time.perf_counter() - t_llm0
             return ProcessResult(
                 output=rendered,

@@ -254,7 +254,7 @@ def test_router_hedge_continues_waiting_for_secondary_when_primary_fails_post_gu
         router.close()
 
 
-def test_prompt_cache_keys_on_settings_and_mode2_rejects_empty_clean(tmp_path: Path) -> None:
+def test_prompt_cache_keys_on_settings_and_mode2_rejects_empty_enhanced(tmp_path: Path) -> None:
     calls = 0
 
     class _Mode2Backend:
@@ -268,21 +268,21 @@ def test_prompt_cache_keys_on_settings_and_mode2_rejects_empty_clean(tmp_path: P
             nonlocal calls
             calls += 1
             if calls == 1:
-                # Invalid empty clean when fast_clean_ok=False
+                # Invalid empty enhanced field
                 return LLMResult(
-                    text=json.dumps({"clean": "", "enhanced": "Enhanced prompt text here."}),
+                    text=json.dumps({"enhanced": ""}),
                     provider=provider,
                     model=model,
                 )
             return LLMResult(
-                text=json.dumps({"clean": "Fixed grammar.", "enhanced": "Enhanced prompt text here."}),
+                text=json.dumps({"enhanced": "Enhanced prompt text here."}),
                 provider=provider,
                 model=model,
             )
 
     settings = CoreSettings()
     settings.routing.clean_plus_improved.chain = ["groq.quality", "gemini.quality"]
-    settings.modes.fast_path = False  # Force fast_clean_ok=False
+    settings.modes.fast_path = False
     limiter = RateLimiter(usage_file=tmp_path / "usage.json")
     engine = PromptEngine(
         settings=settings,
@@ -292,7 +292,7 @@ def test_prompt_cache_keys_on_settings_and_mode2_rejects_empty_clean(tmp_path: P
     engine.router._key_getter = lambda _: "fake-key"
 
     try:
-        # Mode 2 should reject call #1 (empty clean) and succeed on call #2
+        # Mode 2 should reject call #1 (empty enhanced) and succeed on call #2
         res_m2 = engine.process("he don't like this", mode="clean_plus_improved")
         assert res_m2.path == "llm"
         assert calls == 2
@@ -753,7 +753,7 @@ def test_release_modifiers_emits_alt_before_ctrl_and_mode23_reject_answering_pre
         def generate(self, system: str, user: str, *, provider: str, model: str, **kw: Any) -> LLMResult:
             if kw.get("json_schema") and "enhanced" in str(kw["json_schema"]):
                 return LLMResult(
-                    text='{"clean": "Sure, here is the fix!", "enhanced": "Fix the bug in auth."}',
+                    text='{"enhanced": "Sure, here is the fix! Fix the bug in auth."}',
                     provider=provider,
                     model=model,
                 )
