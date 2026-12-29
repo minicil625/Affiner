@@ -1,0 +1,18 @@
+# ============================================================================
+# Affiner — Custom Vocabulary Overrides
+#
+# ~225 canonical technical terms and aliases are loaded automatically from
+# the shared base dictionary (`promptcore/promptcore/data/vocabulary.txt`).
+#
+# Add your own project-specific terms or overrides below (open from System Tray
+# -> "Open vocabulary.txt", then click "Reload Configuration"). Entries here
+# layer on top of and override the shared base dictionary.
+#
+# Format:
+#   CanonicalTerm                (matches case-insensitively)
+#   alias => Canonical           (explicit synonym mapping)
+#
+# Examples:
+#   Tailscale
+#   pg => PostgreSQL
+# ============================================================================

@@ -1,0 +1,129 @@
+# ==============================================================================
+# Affiner — Unified Text & Voice Configuration (read-only)
+# Tray/wizard toggles are saved separately in `state.json` so your comments stay intact.
+# After editing this file, click "Reload Configuration" in the tray menu.
+# API keys are stored in Windows Credential Manager (service: "PromptCore").
+# ==============================================================================
+
+hotkeys:
+  # Selected-text refinement
+  refine_selection: "ctrl+alt+space"
+  mode_1: "ctrl+alt+1"            # one-shot Mode 1 (Clean Only) on selected text
+  mode_2: "ctrl+alt+2"            # one-shot Mode 2 (Enhanced Prompt) on selected text
+  mode_3: "ctrl+alt+3"            # one-shot Mode 3 (Structured JSON) on selected text
+  cycle_mode: "ctrl+alt+m"        # cycle active mode for both Text & Voice
+  undo_last: "ctrl+alt+z"         # undo last text replacement
+
+  # Voice dictation (when voice.enabled is true)
+  push_to_talk: "ctrl+win"        # hold to speak; alternatives: "right_ctrl", "mouse_x1"
+  toggle_record: "ctrl+alt+shift+space"
+  rerun_last: "ctrl+alt+r"        # re-run last voice transcript in active mode
+  one_shot_json_modifier: "shift" # hold Shift + PTT for one-shot Mode 3 JSON
+
+modes:
+  default: "clean_only"           # "clean_only" | "clean_plus_improved" | "structured_json"
+  fast_path: true
+  fast_path_strictness: "balanced" # "balanced" | "aggressive" | "off"
+  sentence_punctuation: "auto"     # "auto" | "always" | "never"
+  wrap_json_fence: false
+
+providers:
+  groq:
+    enabled: true
+    models:
+      fast: "llama-3.1-8b-instant"
+      quality: "llama-3.3-70b-versatile"
+  gemini:
+    enabled: true
+    models:
+      fast: "gemini-2.5-flash-lite"
+      quality: "gemini-2.5-flash-lite"
+  openrouter:
+    enabled: false
+    models:
+      fast: "meta-llama/llama-3.2-3b-instruct:free"
+      quality: "meta-llama/llama-3.3-70b-instruct:free"
+  custom:
+    enabled: false
+    base_url: "http://localhost:11434/v1"  # Ollama, LM Studio, vLLM, or any OpenAI-compatible API
+    models:
+      fast: "llama3.2"
+      quality: "llama3.2"
+
+routing:
+  clean_only:
+    chain: ["groq.fast", "gemini.fast", "openrouter.fast", "custom.fast"]
+    timeout_ms: 2500
+  clean_plus_improved:
+    chain: ["groq.quality", "gemini.quality", "openrouter.quality", "custom.quality"]
+    timeout_ms: 5000
+  structured_json:
+    chain: ["gemini.quality", "groq.quality", "openrouter.quality", "custom.quality"]
+    timeout_ms: 4000
+
+voice:
+  enabled: true
+
+recording:
+  pre_roll_ms: 300
+  post_roll_ms: 200
+  max_seconds: 120
+  min_seconds: 0.3
+  device: "default"
+
+stt:
+  profile: "stt_cloud"            # "stt_cloud" | "stt_cloud_only" | "stt_local_light" | "stt_local_accurate"
+  chain: ["groq", "gemini", "local_light"]
+  allow_cloud_audio: true
+  groq_model: "whisper-large-v3-turbo"
+  gemini_model: "gemini-2.5-flash-lite"
+  local_model: "base.en"
+  local_device: "cpu"
+  local_preload: false
+  incremental: true
+  incremental_min_speech_s: 15.0
+  incremental_min_pause_ms: 500
+  low_confidence_logprob: -0.7
+
+capture:
+  copy_timeout_ms: 300
+  max_chars: 6000
+  copy_rules:
+    WindowsTerminal.exe: "ctrl+shift+c"
+    cmd.exe: "ctrl+shift+c"
+    powershell.exe: "ctrl+shift+c"
+    pwsh.exe: "ctrl+shift+c"
+    alacritty.exe: "ctrl+shift+c"
+    wezterm-gui.exe: "ctrl+shift+c"
+
+paste:
+  restore_clipboard: true
+  restore_delay_ms: 400
+  rules:
+    WindowsTerminal.exe: "ctrl+shift+v"
+    cmd.exe: "ctrl+shift+v"
+    powershell.exe: "ctrl+shift+v"
+    pwsh.exe: "ctrl+shift+v"
+    alacritty.exe: "ctrl+shift+v"
+    wezterm-gui.exe: "ctrl+shift+v"
+
+typo:
+  enabled: true
+  extra_dictionaries: []
+
+ui:
+  overlay: true
+  sounds: true
+  done_sound: false
+
+privacy:
+  allow_cloud_text: true
+  excluded_apps:
+    - "KeePassXC.exe"
+    - "1Password.exe"
+    - "Bitwarden.exe"
+
+schemas:
+  structured_json: "default"
+
+debug_log_text: false

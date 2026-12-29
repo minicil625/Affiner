@@ -21,7 +21,7 @@ from promptcore.desktop.dialogs import open_file_in_os
 logger = logging.getLogger(__name__)
 
 StateT = TypeVar("StateT", bound=str)
-BadgeMonogram = Literal["T", "V", "X"]
+BadgeMonogram = Literal["A", "T", "V", "X"]
 
 _SHORTCUT_TOKEN_DISPLAY: dict[str, str] = {
     "ctrl": "Ctrl",
@@ -73,13 +73,13 @@ def draw_badge_icon(
     fill_hex: str,
     border_hex: str,
     *,
-    monogram: BadgeMonogram = "T",
+    monogram: BadgeMonogram = "A",
     size: int = 64,
     border_width: int = 3,
     x_mark: bool = False,
 ) -> Image.Image:
     """
-    Render a crisp rounded square badge icon with a `'T'`, `'V'`, or `'X'` monogram.
+    Render a crisp rounded square badge icon with an `'A'`, `'T'`, `'V'`, or `'X'` monogram.
     Setting `x_mark=True` draws an `'X'` mark regardless of `monogram` (used for error states).
     """
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
@@ -95,7 +95,18 @@ def draw_badge_icon(
     )
 
     symbol: BadgeMonogram = "X" if x_mark else monogram
-    if symbol == "T":
+    if symbol == "A":
+        cx = size // 2
+        top_y = int(size * 0.24)
+        bot_y = int(size * 0.75)
+        left_x = int(size * 0.27)
+        right_x = int(size * 0.73)
+        bar_y = int(size * 0.57)
+        stroke = max(2, round(size * 0.095))
+        draw.line([(left_x, bot_y), (cx, top_y)], fill="#ffffff", width=stroke)
+        draw.line([(right_x, bot_y), (cx, top_y)], fill="#ffffff", width=stroke)
+        draw.line([(int(size * 0.36), bar_y), (int(size * 0.64), bar_y)], fill="#ffffff", width=max(2, stroke - 1))
+    elif symbol == "T":
         bar_w = int(size * 0.46)
         bar_h = int(size * 0.11)
         stem_w = int(size * 0.13)

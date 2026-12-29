@@ -1,0 +1,333 @@
+"""
+Unified first-run setup & API keys dialog + Windows Startup helper for Affiner.
+Replaces separate Manage API Keys dialogs and separate Text/Voice wizards with one clean window.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import threading
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+
+from affiner.config import get_user_config_dir, load_app_settings, save_state_field
+from promptcore.desktop.dialogs import (
+    IS_WINDOWS,
+    RUN_REG_PATH,
+    bind_wizard_close_lifecycle,
+    build_provider_key_entries,
+    launch_wizard_with_runner,
+    run_post_wizard_reload,
+    save_wizard_api_keys,
+)
+from promptcore.desktop.dialogs import is_start_with_windows_enabled as _shared_is_startup_enabled
+from promptcore.desktop.dialogs import set_start_with_windows as _shared_set_startup
+from promptcore.secrets import list_configured_providers
+
+logger = logging.getLogger(__name__)
+
+APP_REG_NAME: Final[str] = "Affiner"
+
+PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
+    "groq": ("Groq (Recommended — Free LLM + Whisper STT)", "https://console.groq.com/keys"),
+    "gemini": ("Google AI Studio (Optional Backup LLM + STT)", "https://aistudio.google.com/apikey"),
+    "openrouter": ("OpenRouter (Optional :free LLM Backup)", "https://openrouter.ai/keys"),
+}
+
+_WIZARD_LOCK = threading.Lock()
+_WIZARD_ACTIVE = False
+
+
+def is_start_with_windows_enabled() -> bool:
+    return _shared_is_startup_enabled(APP_REG_NAME)
+
+
+def set_start_with_windows(enabled: bool, executable_cmd: str | None = None) -> bool:
+    """Add or remove Affiner in `HKCU\\Software\\Microsoft\\CurrentVersion\\Run`."""
+    return _shared_set_startup(APP_REG_NAME, "affiner.main", enabled, executable_cmd=executable_cmd)
+
+
+def run_setup_dialog_if_needed(
+    force: bool = False,
+    parent_root: Any = None,
+    config_path: Path | None = None,
+    on_saved: Callable[[], None] | None = None,
+    ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
+    wait: bool = True,
+    pause_recorder: Callable[[], None] | None = None,
+    resume_recorder: Callable[[], None] | None = None,
+) -> bool:
+    """
+    Show the unified Affiner API Keys & Setup dialog on first run (when no keys are configured)
+    or whenever opened from the system tray (`force=True`).
+    """
+    if list_configured_providers() and not force:
+        return True
+    return launch_wizard_with_runner(
+        partial(
+            _show_setup_window,
+            config_path=config_path,
+            on_saved=on_saved,
+            pause_recorder=pause_recorder,
+            resume_recorder=resume_recorder,
+        ),
+        parent_root=parent_root,
+        ui_runner=ui_runner,
+        wait=wait,
+        log_prefix="Affiner setup dialog",
+    )
+
+
+def _wire_mic_test_controls(
+    *,
+    win: Any,
+    tk_mod: Any,
+    ttk_mod: Any,
+    opts_frame: Any,
+    device: str | int | None,
+    pause_recorder: Callable[[], None] | None,
+    resume_recorder: Callable[[], None] | None,
+) -> None:
+    """Add the 'Test Microphone (0.5s)' button and async RMS level status indicator."""
+    mic_status_var = tk_mod.StringVar(value="")
+    mic_btn: Any = None
+    mic_status_lbl: Any = None
+
+    def _test_mic() -> None:
+        mic_status_var.set("Testing mic…")
+        if mic_status_lbl is not None:
+            mic_status_lbl.configure(fg="#3b82f6")
+        if mic_btn is not None:
+            mic_btn.configure(state="disabled")
+
+        def _worker() -> None:
+            ok = False
+            if pause_recorder is not None:
+                with contextlib.suppress(Exception):
+                    pause_recorder()
+            try:
+                import sounddevice as sd
+
+                dev = None if device in ("default", "", None) else device
+                rec = sd.rec(
+                    int(0.5 * 16000),
+                    samplerate=16000,
+                    channels=1,
+                    dtype="float32",
+                    device=dev,
+                )
+                sd.wait()
+                rms = float(np.sqrt(np.mean(np.square(rec)) + 1e-12))
+                msg = f"✓ Mic OK (RMS={rms:.4f})"
+                ok = True
+            except Exception as exc:
+                msg = f"✗ Mic Error: {exc}"
+            finally:
+                if resume_recorder is not None:
+                    with contextlib.suppress(Exception):
+                        resume_recorder()
+
+            def _finish() -> None:
+                if not win.winfo_exists():
+                    return
+                mic_status_var.set(msg)
+                if mic_status_lbl is not None:
+                    mic_status_lbl.configure(fg="#10b981" if ok else "#ef4444")
+                if mic_btn is not None:
+                    mic_btn.configure(state="normal")
+
+            with contextlib.suppress(Exception):
+                win.after(0, _finish)
+
+        threading.Thread(target=_worker, daemon=True, name="setup-mic-test").start()
+
+    mic_btn = ttk_mod.Button(opts_frame, text="Test Mic (0.5s)", command=_test_mic)
+    mic_btn.grid(row=0, column=2, padx=(12, 0))
+    mic_status_lbl = tk_mod.Label(opts_frame, textvariable=mic_status_var, fg="#10b981")
+    mic_status_lbl.grid(row=1, column=2, padx=(12, 0), sticky="w")
+
+
+def _show_setup_window(
+    *,
+    parent_root: Any = None,
+    config_path: Path | None = None,
+    on_saved: Callable[[], None] | None = None,
+    on_close: Callable[[], None] | None = None,
+    reload_threads: list[threading.Thread] | None = None,
+    pause_recorder: Callable[[], None] | None = None,
+    resume_recorder: Callable[[], None] | None = None,
+) -> bool:
+    global _WIZARD_ACTIVE
+    with _WIZARD_LOCK:
+        if _WIZARD_ACTIVE:
+            return False
+        _WIZARD_ACTIVE = True
+
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+
+        cfg_file = config_path or (get_user_config_dir() / "config.yaml")
+        current_settings = load_app_settings(cfg_file)
+        owns_root = parent_root is None
+        win = tk.Tk() if owns_root else tk.Toplevel(parent_root)
+    except Exception:
+        with _WIZARD_LOCK:
+            _WIZARD_ACTIVE = False
+        return False
+
+    win.title("Affiner — API Keys & Setup")
+    win.geometry("620x610")
+    win.resizable(False, False)
+    win.attributes("-topmost", True)
+
+    def _on_closed() -> None:
+        global _WIZARD_ACTIVE
+        with _WIZARD_LOCK:
+            _WIZARD_ACTIVE = False
+        if on_close is not None:
+            on_close()
+
+    close_win, mark_closed = bind_wizard_close_lifecycle(win, _on_closed)
+
+    tk.Label(
+        win,
+        text="Affiner — API Keys & Setup",
+        font=("Segoe UI", 13, "bold"),
+        anchor="w",
+    ).pack(fill="x", padx=18, pady=(14, 4))
+
+    intro = (
+        "• Paste at least 1 free Groq API key for fast text refinement and cloud speech-to-text.\n"
+        "• Keys are stored securely in Windows Credential Manager ('PromptCore') — never in config.yaml.\n"
+        "• Using Ollama / LM Studio? Enable the 'custom' provider in config.yaml instead."
+    )
+    tk.Label(win, text=intro, justify="left", fg="#3f3f46", wraplength=580).pack(
+        fill="x", padx=18, pady=(0, 8)
+    )
+
+    status_var = tk.StringVar(value="")
+    status_lbl: Any = None
+
+    def _set_status(msg: str, color: str) -> None:
+        if status_lbl is not None:
+            status_lbl.configure(fg=color)
+        status_var.set(msg)
+
+    form = tk.Frame(win)
+    form.pack(fill="x", padx=18)
+    entries = build_provider_key_entries(
+        tk,
+        ttk,
+        form,
+        PROVIDER_SIGNUP_URLS,
+        label_width=38,
+        row_pady=2,
+        entry_pady=5,
+        on_status=_set_status,
+    )
+
+    voice_var = tk.BooleanVar(value=current_settings.voice.enabled)
+    ttk.Checkbutton(
+        win,
+        text="Enable Voice Dictation (Push-to-Talk)",
+        variable=voice_var,
+    ).pack(anchor="w", padx=18, pady=(6, 2))
+
+    opts_frame = tk.Frame(win)
+    opts_frame.pack(fill="x", padx=18, pady=(2, 4))
+
+    tk.Label(opts_frame, text="Speech-to-Text Profile:", width=22, anchor="w").grid(row=0, column=0, pady=4, sticky="w")
+    profile_var = tk.StringVar(value=current_settings.stt.profile)
+    ttk.Combobox(
+        opts_frame,
+        textvariable=profile_var,
+        values=["stt_cloud", "stt_cloud_only", "stt_local_light", "stt_local_accurate"],
+        state="readonly",
+        width=24,
+    ).grid(row=0, column=1, pady=4, sticky="w")
+
+    tk.Label(opts_frame, text="Push-to-Talk Key (Hold):", width=22, anchor="w").grid(row=1, column=0, pady=4, sticky="w")
+    ptt_choices = ["ctrl+win", "right_ctrl", "mouse_x1"]
+    cur_ptt = current_settings.hotkeys.push_to_talk
+    if cur_ptt not in ptt_choices:
+        ptt_choices.append(cur_ptt)
+    ptt_var = tk.StringVar(value=cur_ptt)
+    ttk.Combobox(
+        opts_frame,
+        textvariable=ptt_var,
+        values=ptt_choices,
+        state="readonly",
+        width=24,
+    ).grid(row=1, column=1, pady=4, sticky="w")
+
+    _wire_mic_test_controls(
+        win=win,
+        tk_mod=tk,
+        ttk_mod=ttk,
+        opts_frame=opts_frame,
+        device=current_settings.recording.device,
+        pause_recorder=pause_recorder,
+        resume_recorder=resume_recorder,
+    )
+
+    startup_var = tk.BooleanVar(value=is_start_with_windows_enabled())
+    ttk.Checkbutton(
+        win,
+        text="Start Affiner automatically when I sign in to Windows",
+        variable=startup_var,
+    ).pack(anchor="w", padx=18, pady=(6, 4))
+
+    status_lbl = tk.Label(win, textvariable=status_var, fg="#10b981", justify="left", wraplength=580, anchor="w")
+    status_lbl.pack(fill="x", padx=18, pady=(2, 4))
+
+    btn_bar = tk.Frame(win)
+    btn_bar.pack(fill="x", padx=18, pady=10)
+
+    def _save_and_close() -> None:
+        saved_any = save_wizard_api_keys(entries)
+        state_file = cfg_file.with_name("state.json")
+        save_state_field(state_file, "voice", "enabled", bool(voice_var.get()))
+        selected_profile = profile_var.get()
+        save_state_field(state_file, "stt", "profile", selected_profile)
+        if selected_profile != current_settings.stt.profile:
+            save_state_field(
+                state_file,
+                "stt",
+                "allow_cloud_audio",
+                selected_profile in ("stt_cloud", "stt_cloud_only"),
+            )
+        save_state_field(state_file, "hotkeys", "push_to_talk", ptt_var.get())
+        set_start_with_windows(startup_var.get())
+        run_post_wizard_reload(on_saved, reload_threads)
+        if saved_any:
+            _set_status("Saved API keys & settings!", "#10b981")
+            win.after(600, close_win)
+        else:
+            close_win()
+
+    ttk.Button(btn_bar, text="Save & Close", command=_save_and_close).pack(side="right", padx=(8, 0))
+    ttk.Button(btn_bar, text="Cancel / Local Mode", command=close_win).pack(side="right")
+
+    if owns_root:
+        try:
+            win.mainloop()
+        finally:
+            mark_closed()
+    return True
+
+
+__all__ = [
+    "APP_REG_NAME",
+    "IS_WINDOWS",
+    "PROVIDER_SIGNUP_URLS",
+    "RUN_REG_PATH",
+    "is_start_with_windows_enabled",
+    "run_setup_dialog_if_needed",
+    "set_start_with_windows",
+]

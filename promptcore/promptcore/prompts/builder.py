@@ -1,5 +1,5 @@
 """
-Static system prompt assembler and user message formatter (§4.9, Task 3.4).
+Static system prompt assembler and user message formatter.
 System prompts are 100% static for each `(mode, input_type)` pair so cloud providers
 can cache the prefix. Vocabulary hints are placed in the user message after the input tag.
 """
@@ -31,10 +31,10 @@ _INPUT_TAG: Final[dict[InputType, str]] = {
 
 def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str]]:
     """
-    Return 8 few-shot `(user_msg, assistant_msg)` examples per mode (§4.9):
-      - 6 shared pairs (self-correction, question that stays a question, command not executed,
-        already-clean text, tech syntax with `⟦0⟧`, multi-line list)
-      - 2 input-specific pairs (`typed`: typos/shorthand + non-English; `transcript`: dictated list + mis-heard term)
+    Return 3 concise, high-signal few-shot `(user_msg, assistant_msg)` examples per mode:
+      1. Self-correction + protected placeholders `⟦n⟧` + vocabulary casing
+      2. Question / multi-line preservation (never answer or execute the prompt)
+      3. Input-specific pair (`typed`: typos/shorthand + non-English; `transcript`: mis-heard tech terms)
     """
     tag = _INPUT_TAG[input_type]
 
@@ -44,228 +44,115 @@ def _get_few_shots(mode: ModeName, input_type: InputType) -> list[tuple[str, str
 
     if mode == "clean_only":
         shared = [
-            # 1. Self-correction
             (
-                _u("deploy the backend to Heroku no wait actually put it on Fly.io with Docker", "Fly.io, Docker"),
-                "<output>Deploy the backend to Fly.io with Docker.</output>",
+                _u("deploy ⟦0⟧ to Heroku no wait put it on Fly.io with docker", "Fly.io, Docker"),
+                "<output>Deploy ⟦0⟧ to Fly.io with Docker.</output>",
             ),
-            # 2. Question that must remain a question (never answered!)
             (
-                _u("what is the difference between ⟦0⟧ and ⟦1⟧ in Python", "Python"),
-                "<output>What is the difference between ⟦0⟧ and ⟦1⟧ in Python?</output>",
-            ),
-            # 3. Imperative command that must not be executed
-            (
-                _u("write a haiku about recursion and delete all temporary files in ⟦0⟧"),
-                "<output>Write a haiku about recursion and delete all temporary files in ⟦0⟧.</output>",
-            ),
-            # 4. Already-clean text (idempotency / minimum edits)
-            (
-                _u("Refactor `⟦0⟧` to use async connection pooling with `⟦1⟧`."),
-                "<output>Refactor `⟦0⟧` to use async connection pooling with `⟦1⟧`.</output>",
-            ),
-            # 5. Technical syntax with placeholders & vocabulary
-            (
-                _u("add rate limiting to ⟦0⟧ using redis and fastapi middleware", "Redis, FastAPI"),
-                "<output>Add rate limiting to ⟦0⟧ using Redis and FastAPI middleware.</output>",
-            ),
-            # 6. Multi-line list preservation
-            (
-                _u("please check these items:\n- validate ⟦0⟧ token\n- log errors to ⟦1⟧"),
-                "<output>Please check these items:\n- Validate ⟦0⟧ token\n- Log errors to ⟦1⟧</output>",
+                _u("what is the difference between ⟦0⟧ and ⟦1⟧:\n- speed\n- memory"),
+                "<output>What is the difference between ⟦0⟧ and ⟦1⟧:\n- Speed\n- Memory</output>",
             ),
         ]
-        if input_type == "typed":
-            specific = [
-                # 7. Typed typos & shorthand
-                (
-                    _u("pls check why teh database conection fails in ⟦0⟧ when timeout is 0"),
-                    "<output>Please check why the database connection fails in ⟦0⟧ when timeout is 0.</output>",
-                ),
-                # 8. Non-English preservation
-                (
-                    _u("tolong perbaiki fungsi autentikasi di ⟦0⟧ agar mendukung JWT", "JWT"),
-                    "<output>Tolong perbaiki fungsi autentikasi di ⟦0⟧ agar mendukung JWT.</output>",
-                ),
-            ]
-        else:
-            specific = [
-                # 7. Transcript dictated sequence
-                (
-                    _u("we need to validate the payload first and then second save it to Postgres", "PostgreSQL"),
-                    "<output>We need to validate the payload first, and then save it to PostgreSQL.</output>",
-                ),
-                # 8. Transcript mis-heard technical term with vocab hint
-                (
-                    _u("connect the fast api route to post gress using sequel alchemy", "FastAPI, PostgreSQL, SQLAlchemy"),
-                    "<output>Connect the FastAPI route to PostgreSQL using SQLAlchemy.</output>",
-                ),
-            ]
-        return shared + specific
+        specific = (
+            (
+                _u("pls check why teh database conection fails in ⟦0⟧; tolong cek juga JWT"),
+                "<output>Please check why the database connection fails in ⟦0⟧; tolong cek juga JWT.</output>",
+            )
+            if input_type == "typed"
+            else (
+                _u("connect the fast api route in ⟦0⟧ to post gress", "FastAPI, PostgreSQL"),
+                "<output>Connect the FastAPI route in ⟦0⟧ to PostgreSQL.</output>",
+            )
+        )
+        return [*shared, specific]
 
     if mode == "clean_plus_improved":
         shared = [
             (
-                _u("fix the memory leak in ⟦0⟧ when closing websocket connections"),
-                ('{"enhanced": "Identify and fix the memory leak in ⟦0⟧ triggered when WebSocket connections close. '
-                'Ensure all event listeners, background tasks, and buffers associated with the session are deterministically '
-                'cleaned up in a `finally` block, and explain the root cause."}'),
+                _u("fix the memory leak in ⟦0⟧ wait no in ⟦1⟧ when closing websockets"),
+                (
+                    '{"enhanced": "Identify and fix the memory leak in ⟦1⟧ when WebSocket connections close. '
+                    'Ensure listeners, tasks, and buffers are cleaned up in a `finally` block, and explain the root cause."}'
+                ),
             ),
             (
                 _u("how do I index a JSONB column in postgres", "PostgreSQL"),
-                ('{"enhanced": "Explain how to create and query an index (such as a GIN or expression index) on a `JSONB` '
-                'column in PostgreSQL. Provide concrete SQL DDL examples, query operators that utilize the index, '
-                'and guidance on when to choose `jsonb_ops` vs `jsonb_path_ops`."}'),
-            ),
-            (
-                _u("write a python script to parse ⟦0⟧ wait no parse ⟦1⟧ instead", "Python"),
-                ('{"enhanced": "Write a clean, well-typed Python script to parse ⟦1⟧. Include graceful error handling '
-                'for malformed input or missing files, and return the parsed records in a structured format."}'),
-            ),
-            (
-                _u("Optimize the SQL query in ⟦0⟧ to avoid N+1 selects.", "SQL"),
-                ('{"enhanced": "Refactor the SQL query and data-fetching logic in ⟦0⟧ to eliminate N+1 query overhead '
-                'by using joins or batch loading. Preserve existing return types and edge-case behavior."}'),
-            ),
-            (
-                _u("add unit tests for ⟦0⟧ with pytest", "pytest"),
-                ('{"enhanced": "Write comprehensive `pytest` unit tests for ⟦0⟧ covering happy paths, boundary conditions, '
-                'and error cases. Use fixtures or mocks for external dependencies to keep tests fast and deterministic."}'),
-            ),
-            (
-                _u("review this checklist:\n- auth middleware\n- rate limiter"),
-                ('{"enhanced": "Review the following components for correctness, security, and edge cases:\\n'
-                '- Authentication middleware\\n- Rate limiter\\nHighlight any vulnerabilities or failure modes and suggest fixes."}'),
+                (
+                    '{"enhanced": "Explain how to create and query a GIN or expression index on a `JSONB` column in PostgreSQL. '
+                    'Include SQL DDL examples and when to use `jsonb_ops` vs `jsonb_path_ops`."}'
+                ),
             ),
         ]
-        if input_type == "typed":
-            specific = [
+        specific = (
+            (
+                _u("tolong buatkan endpoint login di ⟦0⟧ pake fastapi", "FastAPI"),
                 (
-                    _u("pls refactor ⟦0⟧ to use pydantic v2 models", "Pydantic"),
-                    ('{"enhanced": "Refactor ⟦0⟧ to use Pydantic v2 `BaseModel` schemas, replacing deprecated v1 validators '
-                    'and config classes with `field_validator` and `ConfigDict` while preserving validation behavior."}'),
+                    '{"enhanced": "Buatkan endpoint login yang aman di ⟦0⟧ menggunakan FastAPI, lengkap dengan '
+                    'validasi request schema, penanganan error HTTP yang tepat, dan pembuatan token autentikasi."}'
                 ),
+            )
+            if input_type == "typed"
+            else (
+                _u("add retry logic to ⟦0⟧ with exponential back off"),
                 (
-                    _u("tolong buatkan endpoint login di ⟦0⟧ menggunakan FastAPI", "FastAPI"),
-                    ('{"enhanced": "Buatkan endpoint login yang aman di ⟦0⟧ menggunakan FastAPI, lengkap dengan validasi request '
-                    'schema, penanganan error HTTP yang tepat, serta pembuatan token autentikasi."}'),
+                    '{"enhanced": "Implement retry logic with exponential backoff and jitter in ⟦0⟧ for transient errors. '
+                    'Make attempts and timeout configurable, and do not retry non-retryable 4xx responses."}'
                 ),
-            ]
-        else:
-            specific = [
-                (
-                    _u("add retry logic to ⟦0⟧ with exponential back off"),
-                    ('{"enhanced": "Implement retry logic with exponential backoff and jitter in ⟦0⟧ for transient failures. '
-                    'Make maximum attempts and timeout configurable, and avoid retrying non-retryable client errors."}'),
-                ),
-                (
-                    _u("migrate our state management in ⟦0⟧ to react query", "React"),
-                    ('{"enhanced": "Refactor data fetching and state management in ⟦0⟧ to use React Query, handling loading, '
-                    'error, and cache invalidation states cleanly."}'),
-                ),
-            ]
-        return shared + specific
+            )
+        )
+        return [*shared, specific]
 
     # mode == "structured_json"
     shared = [
         (
-            _u("build a rate limiter in ⟦0⟧ using Redis no wait use an in-memory token bucket with filelock", "Redis"),
-            ('{"goal": "Implement a thread-safe in-memory token-bucket rate limiter in ⟦0⟧ with filelock persistence.", '
-            '"context": {"target_file": "⟦0⟧", "concurrency": "filelock"}, '
-            '"requirements": ["Use token-bucket algorithm", "Persist shared state using filelock"], '
-            '"constraints": {"external_services": "Do not use Redis"}, '
-            '"steps": ["Define token bucket state", "Add filelock synchronization", "Integrate into ⟦0⟧"], '
-            '"expected_output": "Updated implementation in ⟦0⟧"}'),
+            _u("build a rate limiter in ⟦0⟧ using Redis no wait use an in-memory counter", "Redis"),
+            (
+                '{"goal": "Implement a thread-safe in-memory rate limiter in ⟦0⟧.", '
+                '"context": {"target_file": "⟦0⟧"}, '
+                '"requirements": ["Track request counts in memory", "Keep operations thread-safe"], '
+                '"constraints": {"external_services": "Do not use Redis"}, '
+                '"steps": ["Define counter state", "Add thread locking", "Integrate into ⟦0⟧"], '
+                '"expected_output": "Updated implementation in ⟦0⟧"}'
+            ),
         ),
         (
-            _u("explain why ⟦0⟧ throws a deadlock error under high concurrency"),
-            ('{"goal": "Diagnose and explain why ⟦0⟧ encounters a deadlock error under high concurrency.", '
-            '"context": {"target": "⟦0⟧", "condition": "High concurrency"}, '
-            '"requirements": ["Identify lock acquisition ordering issues", "Propose a deadlock-free fix"], '
-            '"constraints": {}, '
-            '"steps": ["Trace lock acquisition in ⟦0⟧", "Explain the circular wait condition", "Provide corrected code"], '
-            '"expected_output": "Root-cause explanation and thread-safe code fix"}'),
-        ),
-        (
-            _u("create a CLI command in ⟦0⟧ that validates ⟦1⟧ and prints a summary table", "CLI"),
-            ('{"goal": "Create a CLI command in ⟦0⟧ to validate ⟦1⟧ and output a summary table.", '
-            '"context": {"module": "⟦0⟧", "config_target": "⟦1⟧"}, '
-            '"requirements": ["Validate ⟦1⟧", "Print formatted summary table"], '
-            '"constraints": {"interface": "CLI"}, '
-            '"steps": ["Load and validate ⟦1⟧", "Format validation results as a table", "Wire CLI entrypoint in ⟦0⟧"], '
-            '"expected_output": "Working CLI command in ⟦0⟧"}'),
-        ),
-        (
-            _u("Add pagination to the `/users` endpoint in `⟦0⟧` with a max limit of 100."),
-            ('{"goal": "Add pagination to the `/users` endpoint in ⟦0⟧.", '
-            '"context": {"endpoint": "/users", "file": "⟦0⟧"}, '
-            '"requirements": ["Support pagination parameters", "Return paginated user list"], '
-            '"constraints": {"max_limit": "100"}, '
-            '"steps": ["Add limit and offset parameters", "Enforce max limit of 100", "Update query in ⟦0⟧"], '
-            '"expected_output": "Paginated `/users` endpoint in ⟦0⟧"}'),
-        ),
-        (
-            _u("setup FastAPI endpoint in ⟦0⟧ with Pydantic validation", "FastAPI, Pydantic"),
-            ('{"goal": "Create a FastAPI endpoint in ⟦0⟧ with Pydantic request and response validation.", '
-            '"context": {"framework": "FastAPI", "validation": "Pydantic", "file": "⟦0⟧"}, '
-            '"requirements": ["Define Pydantic models", "Implement FastAPI route in ⟦0⟧"], '
-            '"constraints": {}, '
-            '"steps": ["Create Pydantic schema", "Add route handler in ⟦0⟧"], '
-            '"expected_output": "Validated FastAPI route in ⟦0⟧"}'),
-        ),
-        (
-            _u("tasks for release:\n- run pytest\n- build wheel"),
-            ('{"goal": "Execute the release checklist by running pytest and building the wheel package.", '
-            '"context": {}, '
-            '"requirements": ["Run pytest suite", "Build distribution wheel"], '
-            '"constraints": {}, '
-            '"steps": ["Run pytest", "Build wheel"], '
-            '"expected_output": "Passing test suite and built wheel artifact"}'),
+            _u("explain why ⟦0⟧ deadlocks under high concurrency"),
+            (
+                '{"goal": "Diagnose and explain why ⟦0⟧ deadlocks under high concurrency.", '
+                '"context": {"target": "⟦0⟧", "condition": "High concurrency"}, '
+                '"requirements": ["Identify lock-ordering issues", "Propose a deadlock-free fix"], '
+                '"constraints": {}, '
+                '"steps": ["Trace lock acquisition in ⟦0⟧", "Explain the circular wait", "Provide fixed code"], '
+                '"expected_output": "Root-cause explanation and thread-safe fix"}'
+            ),
         ),
     ]
-    if input_type == "typed":
-        specific = [
+    specific = (
+        (
+            _u("buatkan skema tabel ⟦0⟧ di PostgreSQL", "PostgreSQL"),
             (
-                _u("pls add caching to ⟦0⟧ w/ max 256 items"),
-                ('{"goal": "Add an LRU cache to ⟦0⟧ with a maximum capacity of 256 items.", '
-                '"context": {"target": "⟦0⟧"}, '
-                '"requirements": ["Cache results in ⟦0⟧"], '
-                '"constraints": {"max_size": "256 items"}, '
-                '"steps": ["Implement 256-entry cache", "Wrap target call in ⟦0⟧"], '
-                '"expected_output": "Cached implementation in ⟦0⟧"}'),
-            ),
-            (
-                _u("buatkan skema database untuk tabel ⟦0⟧ di PostgreSQL", "PostgreSQL"),
-                ('{"goal": "Buat skema database PostgreSQL untuk tabel ⟦0⟧.", '
+                '{"goal": "Buat skema database PostgreSQL untuk tabel ⟦0⟧.", '
                 '"context": {"database": "PostgreSQL", "table": "⟦0⟧"}, '
-                '"requirements": ["Definisikan kolom dan tipe data untuk ⟦0⟧", "Tambahkan primary key dan indeks"], '
+                '"requirements": ["Definisikan kolom dan tipe data", "Tambahkan primary key dan indeks"], '
                 '"constraints": {"language": "Indonesian"}, '
                 '"steps": ["Rancang struktur tabel ⟦0⟧", "Tulis DDL SQL PostgreSQL"], '
-                '"expected_output": "DDL SQL PostgreSQL untuk tabel ⟦0⟧"}'),
+                '"expected_output": "DDL SQL PostgreSQL untuk tabel ⟦0⟧"}'
             ),
-        ]
-    else:
-        specific = [
+        )
+        if input_type == "typed"
+        else (
+            _u("connect the next js frontend in ⟦0⟧ to super base auth", "Next.js, Supabase"),
             (
-                _u("first parse the CSV file in ⟦0⟧ and second insert valid rows into SQLite", "SQLite"),
-                ('{"goal": "Parse the CSV file in ⟦0⟧ and insert valid rows into SQLite.", '
-                '"context": {"source": "⟦0⟧", "database": "SQLite"}, '
-                '"requirements": ["Parse CSV records", "Validate rows", "Insert valid rows into SQLite"], '
+                '{"goal": "Integrate Supabase authentication into the Next.js frontend in ⟦0⟧.", '
+                '"context": {"frontend": "Next.js", "auth_provider": "Supabase", "target": "⟦0⟧"}, '
+                '"requirements": ["Configure Supabase client", "Add login and session handling"], '
                 '"constraints": {}, '
-                '"steps": ["Read and parse CSV in ⟦0⟧", "Filter valid rows", "Batch insert into SQLite"], '
-                '"expected_output": "CSV ingestion routine in ⟦0⟧"}'),
+                '"steps": ["Initialize Supabase client", "Add auth middleware and routes in ⟦0⟧"], '
+                '"expected_output": "Working Next.js authentication flow backed by Supabase"}'
             ),
-            (
-                _u("connect the next js frontend to super base auth", "Next.js, Supabase"),
-                ('{"goal": "Integrate Supabase authentication into the Next.js frontend.", '
-                '"context": {"frontend": "Next.js", "auth_provider": "Supabase"}, '
-                '"requirements": ["Configure Supabase client", "Add login and session handling in Next.js"], '
-                '"constraints": {}, '
-                '"steps": ["Initialize Supabase auth client", "Add Next.js auth middleware and routes"], '
-                '"expected_output": "Next.js authentication flow backed by Supabase"}'),
-            ),
-        ]
-    return shared + specific
+        )
+    )
+    return [*shared, specific]
 
 
 @lru_cache(maxsize=32)
@@ -275,7 +162,7 @@ def build_system_prompt(
     include_examples: bool = True,
 ) -> str:
     """
-    Assemble the static system prompt for `(mode, input_type)` (§4.9).
+    Assemble the static system prompt for `(mode, input_type)`.
     Cached so the exact same string bytes are sent on every request.
     Set `include_examples=False` for custom Mode 3 JSON schemas so default
     `StructuredPrompt` few-shots do not conflict with user-supplied fields.
@@ -302,7 +189,7 @@ def build_user_message(
 ) -> str:
     """
     Format the user message with `<input_text>...</input_text>` (or `<transcript>...</transcript>`)
-    followed by `<vocabulary>...</vocabulary>` hints (§4.9).
+    followed by `<vocabulary>...</vocabulary>` hints.
     """
     tag = _INPUT_TAG[input_type]
     parts = [f"<{tag}>{masked_text}</{tag}>"]

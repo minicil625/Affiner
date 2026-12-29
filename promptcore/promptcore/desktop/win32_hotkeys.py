@@ -1,6 +1,5 @@
 """
-Shared Win32 `RegisterHotKey` message-loop runner and `pynput` fallback helper
-for TextPrompt AI and VoicePrompt AI.
+Native Win32 `RegisterHotKey` message-loop runner for Affiner.
 Caches `user32`/`kernel32` DLL handles with configured signatures and guarantees
 clean `WM_QUIT` wakeup and `UnregisterHotKey` cleanup.
 """
@@ -12,14 +11,13 @@ import ctypes
 import logging
 import threading
 from collections.abc import Callable
-from functools import lru_cache, partial
+from functools import lru_cache
 from typing import Any
 
 from promptcore.desktop.win32_keys import (
     IS_WINDOWS,
     WM_HOTKEY,
     WM_QUIT,
-    shortcut_to_pynput_format,
     shortcut_to_win32_modifiers_and_vk,
 )
 
@@ -82,25 +80,6 @@ def post_quit_to_thread(thread_id: int | None) -> bool:
     return False
 
 
-def create_pynput_hotkey_listener(
-    entries: list[HotkeyEntry],
-    on_dispatch: Callable[[str, str | None], None],
-) -> Any:
-    """Build (without starting) a daemon `pynput.keyboard.GlobalHotKeys` listener for `entries`."""
-    from pynput import keyboard
-
-    mapping: dict[str, Callable[[], None]] = {}
-    for _, action, mode, shortcut_str in entries:
-        pynput_str = shortcut_to_pynput_format(shortcut_str)
-        mapping[pynput_str] = partial(on_dispatch, action, mode)
-
-    if not mapping:
-        return None
-    listener = keyboard.GlobalHotKeys(mapping)
-    listener.daemon = True
-    return listener
-
-
 def run_win32_hotkey_loop(
     *,
     entries: list[HotkeyEntry],
@@ -108,7 +87,6 @@ def run_win32_hotkey_loop(
     on_thread_ready: Callable[[int], None],
     on_hotkey: Callable[[str, str | None], None],
     on_conflicts: Callable[[list[HotkeyEntry]], None] | None = None,
-    on_after_register: Callable[[], None] | None = None,
 ) -> None:
     """
     Create a Win32 thread message queue, register `entries` via `RegisterHotKey`,
@@ -130,6 +108,8 @@ def run_win32_hotkey_loop(
     failed_entries: list[HotkeyEntry] = []
 
     for hk_id, action, mode, shortcut_str in entries:
+        if not shortcut_str or not shortcut_str.strip():
+            continue
         try:
             win_mods, vk = shortcut_to_win32_modifiers_and_vk(shortcut_str)
             if bool(user32.RegisterHotKey(None, hk_id, win_mods, vk)):
@@ -142,9 +122,6 @@ def run_win32_hotkey_loop(
 
     if failed_entries and not stop_event.is_set() and on_conflicts is not None:
         on_conflicts(failed_entries)
-
-    if on_after_register is not None:
-        on_after_register()
 
     try:
         while not stop_event.is_set():
@@ -166,7 +143,6 @@ def run_win32_hotkey_loop(
 
 __all__ = [
     "HotkeyEntry",
-    "create_pynput_hotkey_listener",
     "post_quit_to_thread",
     "run_win32_hotkey_loop",
 ]

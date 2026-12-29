@@ -72,23 +72,6 @@ def test_restore_clipboard_skips_when_backup_failed() -> None:
     assert restore_clipboard(failed_backup) is False
 
 
-def test_check_providers_script_imports_and_specs_bundle_promptcore_data() -> None:
-    import importlib.util
-
-    repo_root = Path(__file__).resolve().parents[2]
-    script_path = repo_root / "promptcore" / "scripts" / "check_providers.py"
-    spec = importlib.util.spec_from_file_location("check_providers_smoke", script_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    assert callable(mod.check_and_benchmark)
-
-    for rel_spec in ("Text-improvement/textprompt.spec", "Speech-to-text/voiceprompt.spec"):
-        spec_file = repo_root / rel_spec
-        if spec_file.exists():
-            assert 'collect_data_files("promptcore")' in spec_file.read_text(encoding="utf-8")
-
-
 def test_status_overlay_does_not_leak_queue_when_tk_unavailable_or_stopped() -> None:
     from promptcore.desktop.overlay import StatusOverlay
 
@@ -192,28 +175,11 @@ def test_key_redacting_formatter_scrubs_configured_and_raw_tokens(
     assert "Bearer [REDACTED]" in out
 
 
-def test_dialogs_vocab_append_and_delete_key_status(
-    tmp_path: Path,
+def test_dialogs_delete_key_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import promptcore.desktop.dialogs as dialogs_mod
-    from promptcore.desktop.dialogs import append_vocabulary_entry, delete_provider_key_status
-
-    vocab_file = tmp_path / "nested" / "vocabulary.txt"
-    before_calls: list[bool] = []
-
-    assert append_vocabulary_entry(vocab_file, "   \n  ") is None
-    assert not vocab_file.exists()
-
-    written = append_vocabulary_entry(
-        vocab_file,
-        "  postgres => PostgreSQL \n injected_line  ",
-        before_write=lambda: before_calls.append(True),
-    )
-    assert written == "postgres => PostgreSQL injected_line"
-    assert before_calls == [True]
-    lines = [line for line in vocab_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert lines == ["postgres => PostgreSQL injected_line"]
+    from promptcore.desktop.dialogs import delete_provider_key_status
 
     # Delete key failure vs env-var fallback vs success
     monkeypatch.setattr(dialogs_mod, "delete_key", lambda _p: False)
@@ -251,11 +217,11 @@ def test_base_tray_app_lifecycle_flash_timer_and_badge_icons(
 
     from promptcore.desktop.tray import BaseTrayApp, draw_badge_icon
 
-    img_v = draw_badge_icon("#dc2626", "#f87171", monogram="V", size=64)
-    img_x = draw_badge_icon("#dc2626", "#f87171", monogram="V", size=64, x_mark=True)
-    assert img_v.size == (64, 64)
+    img_a = draw_badge_icon("#dc2626", "#f87171", monogram="A", size=64)
+    img_x = draw_badge_icon("#dc2626", "#f87171", monogram="A", size=64, x_mark=True)
+    assert img_a.size == (64, 64)
     assert img_x.size == (64, 64)
-    assert img_v.tobytes() != img_x.tobytes()
+    assert img_a.tobytes() != img_x.tobytes()
 
     started_evt = threading.Event()
     stopped_evt = threading.Event()

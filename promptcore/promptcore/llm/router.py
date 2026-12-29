@@ -131,12 +131,6 @@ class LLMRouter:
             if (cand.provider, cand.model) in unavailable_models:
                 continue
             preset = PRESETS.get(cand.provider)
-            if (
-                preset
-                and self.settings.privacy.exclude_training_providers
-                and preset.trains_on_free_data
-            ):
-                continue
             if now < cooldown_until.get(cand.provider, 0.0):
                 continue
             requires_key = preset.requires_api_key if preset is not None else True
@@ -167,7 +161,7 @@ class LLMRouter:
                 notice = f"Check API key for {exc.provider}"
             elif isinstance(exc, LLMModelNotFoundError):
                 self._unavailable_models.add((exc.provider, exc.model))
-                notice = f"Model {exc.model} unavailable on {exc.provider}; run check_providers.py"
+                notice = f"Model {exc.model} unavailable on {exc.provider}; run check_setup.py"
         if notice is not None:
             self._emit_notice(notice)
 

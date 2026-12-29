@@ -29,7 +29,6 @@ from promptcore.desktop.win32_keys import (
     VK_RCONTROL,
     VK_SPACE,
     parse_shortcut_vks,
-    shortcut_to_pynput_format,
     shortcut_to_win32_modifiers_and_vk,
 )
 from promptcore.desktop.win32_process import CF_DIB, CF_UNICODETEXT, _is_skippable_clipboard_format
@@ -147,7 +146,6 @@ def test_win32_clipboard_skip_formats_and_key_helpers() -> None:
     win_mods, win_vk = shortcut_to_win32_modifiers_and_vk("rctrl+space")
     assert (win_mods & MOD_CONTROL) == MOD_CONTROL
     assert win_vk == VK_SPACE
-    assert shortcut_to_pynput_format("right_ctrl+space") == "<ctrl_r>+<space>"
 
 
 def test_prompt_cache_keys_on_settings_and_mode2_rejects_empty_enhanced() -> None:

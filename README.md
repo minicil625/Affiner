@@ -1,6 +1,6 @@
 # Affiner
 
-**Affiner** is a $0-cost, ultra-lightweight Windows desktop AI prompt-refinement suite built around a shared Python core engine (**`promptcore`**). It pairs two coexisting system-tray utilities—**TextPrompt AI** (selected text) and **VoicePrompt AI** (push-to-talk speech)—so you can turn messy typing or speech into clean, enhanced, or structured prompts anywhere on Windows.
+**Affiner** is a free, open-source, lightweight Windows desktop AI prompt-refinement tool built around a shared Python core engine (**`promptcore`**). One system-tray app handles both **selected text refinement** (via global hotkey) and **voice dictation** (via push-to-talk), turning messy typing or speech into clean, enhanced, or structured prompts anywhere on Windows.
 
 ---
 
@@ -8,49 +8,43 @@
 
 | Directory | Component | Description |
 |---|---|---|
-| [`promptcore/`](promptcore/) | Shared Core Engine & Desktop Primitives | Protected-span masking (`⟦n⟧`), `< 10 ms` deterministic rules, canonical tech vocabulary (`promptcore/data/vocabulary.txt`), multi-provider LLM router (Groq, Gemini, OpenRouter, and custom OpenAI-compatible endpoints like Ollama/LM Studio with HTTP/2 pooling and sequential 429/5xx failover), and `promptcore.desktop` (Win32 keys/process/elevation, single-thread Tk overlay/dialogs, runtime helpers, and read-only `config.yaml` + `state.json` persistence). |
-| [`Text-improvement/`](Text-improvement/) | **TextPrompt AI** (`textprompt`) | Global hotkey selection capture, local SymSpell typo + language guard (safe `symspell.json` cache), fast-path local refinement, in-place paste, clipboard restoration, and 1-step Undo. |
-| [`Speech-to-text/`](Speech-to-text/) | **VoicePrompt AI** (`voiceprompt`) | Push-to-Talk (`Ctrl+Win` hold) & Toggle recording, ONNX Silero VAD v5.1.2 silence trimming, Groq Whisper Turbo / Gemini Audio / optional local `faster-whisper` STT, incremental long-dictation transcription, and auto-paste. |
-| [`launch-video/`](launch-video/) | Launch Video v5 Pipeline | Deterministic 1080×1920 @ 60fps HTML/SVG + Playwright + FFmpeg renderer and Node.js 48 kHz procedural soundtrack generator (rendered `.mp4` files are excluded from Git and built locally or attached to Releases). |
-| [`PROJECT_EXPLAINED.md`](PROJECT_EXPLAINED.md) | Deep Technical Walkthrough | Beginner-friendly end-to-end walkthrough of the entire Affiner suite (`TextPrompt AI`, `VoicePrompt AI`, `promptcore`, `promptcore.desktop`, and `launch-video`). |
+| [`affiner/`](affiner/) | **Affiner Desktop App** (`affiner`) | Unified Windows system-tray app: global hotkey selection capture & paste, local SymSpell typo + language guard, 1-step Undo, optional Push-to-Talk (`Ctrl+Win`) & Toggle voice dictation, ONNX Silero VAD v5.1.2 silence trimming, Groq Whisper Turbo / Gemini Audio / optional local `faster-whisper` STT, and one unified API Keys & Setup window. |
+| [`promptcore/`](promptcore/) | Shared Core Engine & Desktop Primitives | Protected-span masking (`⟦n⟧`), `< 10 ms` deterministic rules, canonical tech vocabulary (`promptcore/data/vocabulary.txt`), multi-provider LLM router (Groq, Gemini, OpenRouter, and custom OpenAI-compatible endpoints like Ollama/LM Studio with HTTP/2 pooling and sequential 429/5xx failover), and `promptcore.desktop` (Win32 hotkeys/keys/process/clipboard/elevation, single-thread Tk overlay/dialogs, runtime helpers, and read-only `config.yaml` + `state.json` persistence). |
+| [`launch-video/`](launch-video/) | Launch Video v5 Pipeline | Deterministic 1080×1920 @ 60fps HTML/SVG + Playwright + FFmpeg renderer and Node.js 48 kHz procedural soundtrack generator (rendered `.mp4` files are excluded from Git). |
 
 ---
 
 ## Quick Start (Windows 10 / 11)
 
-Both apps share API keys in **Windows Credential Manager** (service `PromptCore`), so you only enter free-tier keys once. Tray menu toggles are saved automatically in `state.json` while keeping your `config.yaml` untouched.
+API keys are stored securely in **Windows Credential Manager** (service `PromptCore`), never in `config.yaml`. Tray toggles are saved automatically in `state.json` so your `config.yaml` stays untouched.
 
-### 1. TextPrompt AI (Selected Text)
 ```powershell
-cd Text-improvement
-.\scripts\setup.ps1
-uv run python ../promptcore/scripts/check_providers.py
-uv run textprompt
-```
-
-### 2. VoicePrompt AI (Speech-to-Text)
-```powershell
-cd Speech-to-text
-.\scripts\setup.ps1                  # Cloud STT + Silero VAD v5.1.2 ONNX
+cd affiner
+.\scripts\setup.ps1                    # Cloud LLM + Cloud STT + Silero VAD v5.1.2 ONNX
 # or: .\scripts\setup.ps1 -WithLocalSTT  # adds optional offline faster-whisper
-uv run python scripts/check_stt.py
-uv run voiceprompt
+uv run python scripts/check_setup.py
+uv run affiner
 ```
+
+On first launch (if no API key is configured yet), Affiner opens the **API Keys & Setup** dialog where you can paste a free-tier **Groq** key (covers both fast LLM refinement and Whisper STT), optional **Gemini** / **OpenRouter** backup keys, test your microphone, and toggle Voice Dictation.
 
 ---
 
-## Coexisting Hotkeys
+## Default Hotkeys
 
-Both apps can run side-by-side without shortcut collisions:
+All shortcuts are customizable in [`affiner/config.yaml`](affiner/config.yaml). Voice shortcuts and Push-to-Talk can be toggled on/off anytime from the system tray (**Voice Dictation → Enabled**).
 
-| Action | TextPrompt AI | VoicePrompt AI |
-|---|---|---|
-| **Trigger / Record** | `Ctrl+Alt+Space` | Hold `Ctrl+Win` (PTT) or `Ctrl+Alt+Shift+Space` (Toggle) |
-| **Mode 1 — Clean Only** | `Ctrl+Alt+1` (one-shot) | `Ctrl+Alt+Shift+1` (set active) |
-| **Mode 2 — Enhanced Prompt** | `Ctrl+Alt+2` (one-shot) | `Ctrl+Alt+Shift+2` (set active) |
-| **Mode 3 — Structured JSON** | `Ctrl+Alt+3` (one-shot) | `Ctrl+Alt+Shift+3` (set active) / Hold `Shift` + PTT |
-| **Cycle Active Mode** | `Ctrl+Alt+M` | `Ctrl+Alt+Shift+M` |
-| **Undo / Re-run Last** | `Ctrl+Alt+Z` (Undo last replace) | `Ctrl+Alt+Shift+R` (Re-run last transcript, 0 STT quota) |
+| Action | Default Shortcut |
+|---|---|
+| **Refine Selected Text** | `Ctrl+Alt+Space` |
+| **Voice Push-to-Talk (hold)** | Hold `Ctrl+Win` (hold `Shift` too for one-shot Mode 3 JSON) |
+| **Voice Toggle Recording** | `Ctrl+Alt+Shift+Space` |
+| **Mode 1 — Clean Only** | `Ctrl+Alt+1` |
+| **Mode 2 — Enhanced Prompt** | `Ctrl+Alt+2` |
+| **Mode 3 — Structured JSON** | `Ctrl+Alt+3` |
+| **Cycle Active Mode** | `Ctrl+Alt+M` |
+| **Undo Last Text Replace** | `Ctrl+Alt+Z` |
+| **Re-run Last Voice Transcript** | `Ctrl+Alt+R` |
 
 ---
 
@@ -66,7 +60,7 @@ Both apps can run side-by-side without shortcut collisions:
 
 - **Zero Secrets in Config:** API keys live strictly in Windows Credential Manager (`PromptCore`), never in `config.yaml`, and logs automatically redact keys and bearer tokens.
 - **Excluded Apps:** When `KeePassXC.exe`, `1Password.exe`, or `Bitwarden.exe` is focused, both audio and text are forced 100% local (no cloud STT, LLM calls, pre-warming, or debug text logging).
-- **Offline Controls:** Toggle `stt.allow_cloud_audio`, `privacy.allow_cloud_text`, or `privacy.exclude_training_providers` live from the system tray menu (persisted to `state.json`) or edit `config.yaml` and click **Reload Config & Vocabulary**.
+- **Offline Controls:** Toggle **Allow Cloud Text** or **Allow Cloud Audio** live from the system tray menu (persisted to `state.json`), or edit `config.yaml` and click **Reload Config & Vocabulary**.
 
 ---
 
@@ -74,19 +68,16 @@ Both apps can run side-by-side without shortcut collisions:
 
 ### Run Test Suites
 ```powershell
-cd promptcore       && uv run pytest -q
-cd Speech-to-text   && uv run pytest -q
-cd Text-improvement && uv run pytest -q
+cd promptcore && uv run pytest -q
+cd affiner    && uv run pytest -q
 ```
 
-### Build Standalone Windows Executables
+### Build Standalone Windows Executable
 ```powershell
-cd Text-improvement && .\scripts\build.ps1   # dist\TextPromptAI\TextPromptAI.exe
-cd Speech-to-text   && .\scripts\build.ps1   # dist\VoicePromptAI\VoicePromptAI.exe
+cd affiner && .\scripts\build.ps1   # dist\Affiner\Affiner.exe
 ```
 
-See each subproject's README for full configuration details:
+See subproject READMEs for more details:
+- [`affiner/README.md`](affiner/README.md)
 - [`promptcore/README.md`](promptcore/README.md)
-- [`Text-improvement/README.md`](Text-improvement/README.md)
-- [`Speech-to-text/README.md`](Speech-to-text/README.md)
 - [`launch-video/README.md`](launch-video/README.md)

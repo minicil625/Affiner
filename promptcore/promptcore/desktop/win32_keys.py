@@ -1,6 +1,6 @@
 """
 Shared Win32 `SendInput` keystroke simulation, modifier release, Start-menu mask key,
-shortcut parsing, and Unicode-safe `ToUnicodeEx` AltGr conflict detection.
+and shortcut parsing.
 """
 
 from __future__ import annotations
@@ -8,7 +8,6 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
-from collections.abc import Iterable
 from functools import lru_cache
 from typing import Any, Final
 
@@ -188,20 +187,6 @@ def _get_user32() -> Any:
     user32.SendInput.restype = wintypes.UINT
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = ctypes.c_short
-    user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
-    user32.GetKeyboardLayout.restype = wintypes.HKL
-    user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, wintypes.HKL]
-    user32.MapVirtualKeyExW.restype = wintypes.UINT
-    user32.ToUnicodeEx.argtypes = [
-        wintypes.UINT,
-        wintypes.UINT,
-        ctypes.POINTER(ctypes.c_ubyte),
-        wintypes.LPWSTR,
-        ctypes.c_int,
-        wintypes.UINT,
-        wintypes.HKL,
-    ]
-    user32.ToUnicodeEx.restype = ctypes.c_int
     return user32
 
 
@@ -219,28 +204,6 @@ def shortcut_to_win32_modifiers_and_vk(shortcut: str) -> tuple[int, int]:
         elif m_vk == VK_LWIN:
             win_mods |= MOD_WIN
     return win_mods, primary_vk
-
-
-def shortcut_to_pynput_format(shortcut: str) -> str:
-    """Convert `'ctrl+alt+space'` into `'<ctrl>+<alt>+<space>'` for pynput fallback."""
-    parts = [p.strip().lower() for p in shortcut.split("+") if p.strip()]
-    formatted: list[str] = []
-    for p in parts:
-        if len(p) == 1 and ("a" <= p <= "z" or "0" <= p <= "9"):
-            formatted.append(p)
-        elif p in NAMED_VK_MAP:
-            if p == "control":
-                canon = "ctrl"
-            elif p in ("right_ctrl", "rctrl"):
-                canon = "ctrl_r"
-            elif p in ("win", "super"):
-                canon = "cmd"
-            else:
-                canon = p
-            formatted.append(f"<{canon}>")
-        else:
-            formatted.append(p)
-    return "+".join(formatted)
 
 
 def _make_key_input(vk: int, key_up: bool = False) -> INPUT:
@@ -346,54 +309,3 @@ def send_shortcut(shortcut: str) -> None:
         events.append(_make_key_input(m_vk, key_up=True))
 
     _send_inputs(events)
-
-
-def check_altgr_conflicts(
-    shortcuts: Iterable[str],
-    *,
-    ignore_when_shift: bool = True,
-) -> list[str]:
-    """
-    Detect if any configured `Ctrl+Alt+<key>` shortcut collides with an `AltGr` character
-    binding on the active Windows keyboard layout using `ToUnicodeEx` (covers full Unicode,
-    including non-Latin-1 characters like Polish `ż` U+017C and `€` U+20AC).
-    """
-    if not IS_WINDOWS:
-        return []
-    conflicts: list[str] = []
-    try:
-        user32 = _get_user32()
-        hkl = user32.GetKeyboardLayout(0)
-        key_state = (ctypes.c_ubyte * 256)()
-        key_state[VK_CONTROL] = 0x80
-        key_state[VK_MENU] = 0x80
-        key_state[VK_LCONTROL] = 0x80
-        key_state[VK_RMENU] = 0x80
-
-        # Flag 0x4 (Win10 1607+) avoids mutating dead-key state during probing
-        probe_flags = 0x4
-        out_buf = ctypes.create_unicode_buffer(8)
-
-        for shortcut_str in shortcuts:
-            try:
-                win_mods, vk = shortcut_to_win32_modifiers_and_vk(shortcut_str)
-            except ValueError:
-                continue
-
-            if ignore_when_shift:
-                if (win_mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT)) != (MOD_CONTROL | MOD_ALT):
-                    continue
-            else:
-                if (win_mods & (MOD_CONTROL | MOD_ALT)) != (MOD_CONTROL | MOD_ALT):
-                    continue
-
-            scan_code = user32.MapVirtualKeyExW(vk, 0, hkl)
-            res = user32.ToUnicodeEx(vk, scan_code, key_state, out_buf, len(out_buf), probe_flags, hkl)
-            if res > 0 and out_buf.value and out_buf.value[0].isprintable():
-                conflicts.append(shortcut_str)
-            elif res < 0:
-                # Negative return indicates a dead key bound to AltGr+<vk>
-                conflicts.append(shortcut_str)
-    except Exception:
-        return []
-    return conflicts

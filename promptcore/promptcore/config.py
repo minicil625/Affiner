@@ -52,7 +52,6 @@ class RoutingConfig(BaseModel):
 
 class PrivacyConfig(BaseModel):
     allow_cloud_text: bool = True
-    exclude_training_providers: bool = False
     excluded_apps: list[str] = Field(
         default_factory=lambda: [
             "KeePassXC.exe",

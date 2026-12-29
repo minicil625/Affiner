@@ -28,4 +28,4 @@ ignore = [
 ]
 
 [lint.isort]
-known-first-party = ["promptcore", "textprompt", "voiceprompt"]
+known-first-party = ["promptcore", "affiner"]

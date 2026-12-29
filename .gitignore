@@ -13,8 +13,8 @@ build/
 dist/
 *.egg-info/
 *.spec
-!Text-improvement/textprompt.spec
-!Speech-to-text/voiceprompt.spec
+!affiner/affiner.spec
+*.onnx
 
 # Test, lint & type-check caches
 .pytest_cache/

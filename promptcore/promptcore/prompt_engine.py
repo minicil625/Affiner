@@ -266,7 +266,6 @@ class PromptEngine:
                 str(schema_setting),
                 str(schema_mtime),
                 str(self.settings.privacy.allow_cloud_text),
-                str(self.settings.privacy.exclude_training_providers),
                 prov_sig,
                 route_sig,
             )
