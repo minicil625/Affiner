@@ -5,7 +5,7 @@ Architecture:
   - Rotating log in `%APPDATA%\\VoicePrompt\\logs\\voiceprompt.log` with automatic API key redaction
   - Push-to-Talk (`Ctrl+Win` hold) & Toggle (`Ctrl+Alt+Shift+Space`) -> `AudioRecorder` + live `VADProcessor`
   - Incremental STT watcher thread during long dictation (>= 15 s speech + >= 500 ms pause) (Task 1.4)
-  - Worker thread: `VAD.trim` -> `STTRouter` (or single-call Gemini, Task 3.3) -> `PromptEngine(input_type="transcript")` -> `inject_text`
+  - Worker thread: `VAD.trim` -> `STTRouter` -> `PromptEngine(input_type="transcript")` -> `inject_text`
   - `Re-run Last` (`Ctrl+Alt+Shift+R`) re-processes the last transcript in the active mode without calling STT again (Task 3.4)
 """
 
@@ -25,9 +25,11 @@ from typing import Final, Literal
 
 import numpy as np
 
+from promptcore.desktop.overlay import StatusOverlay
 from promptcore.desktop.runtime import KeyRedactingFormatter
 from promptcore.desktop.runtime import SingleInstanceLock as _SharedSingleInstanceLock
 from promptcore.desktop.runtime import setup_logging as _shared_setup_logging
+from promptcore.desktop.sounds import SoundPlayer
 from promptcore.prompt_engine import (
     ProcessResult,
     PromptEngine,
@@ -39,19 +41,15 @@ from promptcore.vocab import Vocabulary
 from voiceprompt.audio_recorder import AudioRecorder
 from voiceprompt.config import (
     AppSettings,
-    ConfigWatcher,
     STTConfig,
     get_user_config_dir,
     get_voiceprompt_appdata_dir,
     load_app_settings,
-    save_config_field,
+    save_state_field,
 )
 from voiceprompt.hotkeys import HotkeyEvent, VoiceHotkeyManager
 from voiceprompt.incremental import IncrementalSegment, run_incremental_stt_loop
 from voiceprompt.injector import get_foreground_window_info, inject_text
-from voiceprompt.overlay import StatusOverlay
-from voiceprompt.single_call import try_single_call_gemini
-from voiceprompt.sounds import SoundPlayer
 from voiceprompt.stt import (
     STTError,
     STTRouter,
@@ -127,22 +125,28 @@ class UtteranceJob:
 class VoicePromptOrchestrator:
     """
     Coordinates Push-to-Talk / Toggle recording, Silero VAD, incremental & final STT,
-    `PromptEngine(input_type="transcript")`, auto-paste injection, and live hot-reloading.
+    `PromptEngine(input_type="transcript")`, auto-paste injection, and manual config reload.
     """
 
     def __init__(self, project_dir: Path | None = None) -> None:
         self.project_dir = project_dir or get_user_config_dir()
         self.config_path = self.project_dir / "config.yaml"
+        self.state_path = self.project_dir / "state.json"
         self.vocab_path = self.project_dir / "vocabulary.txt"
         self.log_path = setup_logging()
 
-        self.settings: AppSettings = load_app_settings(self.config_path)
+        self.settings: AppSettings = load_app_settings(self.config_path, state_path=self.state_path)
         self.active_mode: ModeName = self.settings.modes.default
         self._last_telemetry: dict[str, str] = {}
         self._telemetry_lock = threading.Lock()
         self._reload_lock = threading.Lock()
 
-        self.overlay = StatusOverlay(enabled=self.settings.ui.overlay)
+        self.overlay = StatusOverlay(
+            enabled=self.settings.ui.overlay,
+            use_caret=False,
+            progress_auto_hide_ms=8000,
+            thread_name="voice-status-overlay",
+        )
         self.sounds = SoundPlayer(
             enabled=self.settings.ui.sounds,
             done_sound=self.settings.ui.done_sound,
@@ -226,15 +230,9 @@ class VoicePromptOrchestrator:
             log_path=self.log_path,
             ui_runner=self.overlay.run_on_ui_thread,
             on_vocab_added=self._on_vocabulary_word_added,
-            before_vocab_write=lambda: self.watcher.suppress_file("vocabulary.txt"),
-            before_config_write=lambda: self.watcher.suppress_file("config.yaml"),
             pause_recorder=self._pause_recorder_for_mic_test,
             resume_recorder=self._resume_recorder_after_mic_test,
             get_hotkeys=self._get_hotkeys_snapshot,
-        )
-        self.watcher = ConfigWatcher(
-            project_dir=self.project_dir,
-            on_file_changed=self._on_watched_file_changed,
         )
 
     def _get_hotkeys_snapshot(self) -> dict[str, str]:
@@ -323,7 +321,6 @@ class VoicePromptOrchestrator:
         self.overlay.show_toast(message, duration_ms=1500, color=color)
 
     def _on_vocabulary_word_added(self, word: str) -> None:
-        self.watcher.suppress_file("vocabulary.txt")
         self.reload_all()
         self._notify_user(f"Added '{word}' to vocabulary", color="#10b981")
 
@@ -333,8 +330,7 @@ class VoicePromptOrchestrator:
         with self._reload_lock:
             self.active_mode = mode
             self.settings.modes.default = self.active_mode
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "modes", "default", self.active_mode)
+            save_state_field(self.state_path, "modes", "default", self.active_mode)
             active = self.active_mode
         self.sounds.play_mode_switch(active)
         self.overlay.show_toast(MODE_LABELS[active], duration_ms=1100, color="#3b82f6")
@@ -346,8 +342,7 @@ class VoicePromptOrchestrator:
             next_mode = MODE_CYCLE_ORDER[(idx + 1) % len(MODE_CYCLE_ORDER)]
             self.active_mode = next_mode
             self.settings.modes.default = next_mode
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "modes", "default", next_mode)
+            save_state_field(self.state_path, "modes", "default", next_mode)
         self.sounds.play_mode_switch(next_mode)
         self.overlay.show_toast(MODE_LABELS[next_mode], duration_ms=1100, color="#3b82f6")
         logger.info("Active mode switched to: %s", next_mode)
@@ -359,15 +354,14 @@ class VoicePromptOrchestrator:
         with self._reload_lock:
             old_profile = self.settings.stt.profile
             self.settings.stt.profile = profile  # type: ignore[assignment]
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "stt", "profile", profile)
+            save_state_field(self.state_path, "stt", "profile", profile)
             if (
                 profile in ("stt_cloud", "stt_cloud_only")
                 and old_profile in ("stt_local_light", "stt_local_accurate")
                 and not self.settings.stt.allow_cloud_audio
             ):
                 self.settings.stt.allow_cloud_audio = True
-                save_config_field(self.config_path, "stt", "allow_cloud_audio", True)
+                save_state_field(self.state_path, "stt", "allow_cloud_audio", True)
             self.stt_router.update_settings(self.settings)
         self._update_tray_idle_badge()
         self._notify_user(f"STT profile: {profile}", color="#3b82f6")
@@ -376,8 +370,7 @@ class VoicePromptOrchestrator:
         with self._reload_lock:
             new_val = not self.settings.stt.allow_cloud_audio
             self.settings.stt.allow_cloud_audio = new_val
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "stt", "allow_cloud_audio", new_val)
+            save_state_field(self.state_path, "stt", "allow_cloud_audio", new_val)
         self._update_tray_idle_badge()
         self._notify_user(
             "Cloud STT enabled" if new_val else "Audio locked to Local STT only",
@@ -388,8 +381,7 @@ class VoicePromptOrchestrator:
         with self._reload_lock:
             new_val = not self.settings.privacy.allow_cloud_text
             self.settings.privacy.allow_cloud_text = new_val
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "privacy", "allow_cloud_text", new_val)
+            save_state_field(self.state_path, "privacy", "allow_cloud_text", new_val)
         self._update_tray_idle_badge()
         self._notify_user(
             "Cloud LLMs enabled" if new_val else "Local rules-only mode active",
@@ -400,8 +392,7 @@ class VoicePromptOrchestrator:
         with self._reload_lock:
             new_val = not self.settings.privacy.exclude_training_providers
             self.settings.privacy.exclude_training_providers = new_val
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "privacy", "exclude_training_providers", new_val)
+            save_state_field(self.state_path, "privacy", "exclude_training_providers", new_val)
         self._notify_user(
             "Excluded training providers" if new_val else "All enabled providers allowed",
             color="#3b82f6",
@@ -418,17 +409,13 @@ class VoicePromptOrchestrator:
         else:
             self.tray.set_state("idle")
 
-    def _on_watched_file_changed(self, changed_path: Path) -> None:
-        fname = changed_path.name.lower()
-        logger.info("Detected change in %s; hot-reloading...", fname)
-        self.reload_all()
-
     def reload_all(self) -> None:
-        """Hot-reload `config.yaml`, `vocabulary.txt`, and `providers.yaml`."""
+        """Reload `config.yaml`, `state.json`, and `vocabulary.txt`."""
         hotkeys_to_reload = None
         with self._reload_lock:
             new_settings = load_app_settings(
                 self.config_path,
+                state_path=self.state_path,
                 on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
                 fallback=self.settings,
             )
@@ -439,12 +426,9 @@ class VoicePromptOrchestrator:
             if new_settings.modes.default != old_default_mode:
                 self.active_mode = new_settings.modes.default
             self.engine.settings = new_settings
+            self.engine.sync_base_urls()
             self.engine.router.settings = new_settings
             self.engine.router.reset_state()
-            self.engine.router.rate_limiter.update_limits(
-                {name: p.limits for name, p in new_settings.providers.items()},
-                safety_margin=new_settings.routing.quota_safety_margin,
-            )
 
             self.vocab = Vocabulary.from_file(self.vocab_path)
             self.engine.pipeline.vocab = self.vocab
@@ -689,28 +673,6 @@ class VoicePromptOrchestrator:
 
             self._ptt_executor.submit(_toggle)
 
-    def _try_single_call_gemini(
-        self,
-        trimmed_audio: np.ndarray,
-        mode: ModeName,
-        settings_snap: AppSettings | None = None,
-    ) -> tuple[TranscriptResult, ProcessResult] | None:
-        """
-        Task 3.3 — Optional Single-Call Gemini mode (`stt.single_call: true`).
-        Delegated to `voiceprompt.single_call.try_single_call_gemini`.
-        """
-        if settings_snap is None:
-            with self._reload_lock:
-                settings_snap = self.settings
-        return try_single_call_gemini(
-            trimmed_audio=trimmed_audio,
-            mode=mode,
-            settings_snap=settings_snap,
-            stt_router=self.stt_router,
-            engine=self.engine,
-            vocab_terms=self._vocab_prompt_list(),
-        )
-
     def process_utterance(
         self,
         audio: np.ndarray | None,
@@ -724,7 +686,7 @@ class VoicePromptOrchestrator:
         allow_focus_restore: bool = False,
     ) -> ProcessResult | None:
         """
-        Execute `VAD -> STT -> PromptEngine(input_type="transcript") -> inject_text` (Task 1.6).
+        Execute `VAD -> STT -> PromptEngine(input_type="transcript") -> inject_text`.
         """
         t_start = time.perf_counter()
         with self._reload_lock:
@@ -765,40 +727,6 @@ class VoicePromptOrchestrator:
                     self.overlay.hide_progress()
                     self._notify_user("No speech detected", color="#f59e0b")
                     return None
-
-                # Optional Task 3.3 Single-Call Gemini mode when no prior incremental chunks exist
-                if (
-                    not raw_prior
-                    and settings_snap.stt.single_call
-                    and settings_snap.stt.profile in ("stt_cloud", "stt_cloud_only")
-                    and settings_snap.stt.allow_cloud_audio
-                    and settings_snap.privacy.allow_cloud_text
-                    and not eff_local_only
-                ):
-                    self.overlay.show_progress("Transcribing & Refining (Gemini)…", delay_ms=150)
-                    sc_pair = self._try_single_call_gemini(trimmed, mode, settings_snap=settings_snap)
-                    if sc_pair is not None:
-                        combined_stt, proc_res = sc_pair
-                        self._set_last_transcript_state(
-                            combined_stt,
-                            local_only=eff_local_only,
-                            target_hwnd=eff_hwnd,
-                            target_proc_name=eff_proc,
-                        )
-                        self.overlay.hide_progress()
-                        return self._finalize_injection(
-                            proc_res=proc_res,
-                            stt_res=combined_stt,
-                            mode=mode,
-                            t_start=t_start,
-                            audio_s=audio_s,
-                            vad_s=vad_s,
-                            stt_s=combined_stt.ms / 1000.0,
-                            target_hwnd=eff_hwnd,
-                            target_proc_name=eff_proc,
-                            settings_snap=settings_snap,
-                            allow_focus_restore=allow_focus_restore,
-                        )
 
                 # Resolve ordered incremental segments, retrying any chunk that failed transiently mid-dictation
                 resolved_prior: list[TranscriptResult] = []
@@ -1050,16 +978,14 @@ class VoicePromptOrchestrator:
             force=False,
             config_path=self.config_path,
             on_saved=self.reload_all,
-            before_config_write=lambda: self.watcher.suppress_file("config.yaml"),
             ui_runner=self.overlay.run_on_ui_thread,
             wait=True,
         )
         self.tray.start()
-        self.watcher.start()
         self.recorder.ensure_stream()
         self.hotkeys.start()
 
-        # Warm provider connections in background at startup (§4.7)
+        # Warm provider connections in background at startup
         if self.settings.privacy.allow_cloud_text:
             threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
 
@@ -1092,7 +1018,6 @@ class VoicePromptOrchestrator:
             worker = self._worker_thread
             if worker is not None and worker.is_alive() and worker is not threading.current_thread():
                 worker.join(timeout=2.0)
-            self.watcher.stop()
             self.overlay.stop()
             self.tray.stop()
             self.stt_router.close()

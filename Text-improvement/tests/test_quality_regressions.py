@@ -253,7 +253,7 @@ def test_textprompt_config_partial_provider_override_and_fail_closed(tmp_path: P
         "providers:\n  groq:\n    enabled: false\nprivacy:\n  allow_cloud_text: false\n",
         encoding="utf-8",
     )
-    loaded = load_app_settings(cfg, providers_override_path=tmp_path / "missing_providers.yaml")
+    loaded = load_app_settings(cfg, state_path=tmp_path / "missing_state.json")
     assert loaded.providers["groq"].enabled is False
     assert loaded.providers["groq"].models.fast != ""
     assert loaded.privacy.allow_cloud_text is False
@@ -261,7 +261,7 @@ def test_textprompt_config_partial_provider_override_and_fail_closed(tmp_path: P
     # Cold-start invalid YAML fails CLOSED (allow_cloud_text=False)
     bad_cfg = tmp_path / "bad.yaml"
     bad_cfg.write_text("privacy: [unclosed\n", encoding="utf-8")
-    cold_bad = load_app_settings(bad_cfg, providers_override_path=tmp_path / "missing_providers.yaml")
+    cold_bad = load_app_settings(bad_cfg, state_path=tmp_path / "missing_state.json")
     assert cold_bad.privacy.allow_cloud_text is False
 
     # Hot-reload invalid YAML retains previous valid settings (privacy + excluded_apps preserved)
@@ -495,20 +495,18 @@ def test_textprompt_wizard_skips_when_configured_and_respects_ui_runner_failure(
     assert wiz_mod.run_first_run_wizard_if_needed(force=True, ui_runner=lambda _cb: False, wait=True) is False
 
 
-def test_textprompt_config_merge_precedence_user_overrides_providers_yaml(tmp_path: Path) -> None:
-    from textprompt.config import load_app_settings
+def test_textprompt_config_merge_precedence_state_json_overlays_config_yaml(tmp_path: Path) -> None:
+    from textprompt.config import load_app_settings, save_state_field
 
-    prov_file = tmp_path / "providers.yaml"
-    prov_file.write_text(
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
         "modes:\n  default: clean_plus_improved\n  sentence_punctuation: never\n",
         encoding="utf-8",
     )
-    cfg_file = tmp_path / "config.yaml"
-    cfg_file.write_text(
-        "modes:\n  default: structured_json\n",
-        encoding="utf-8",
-    )
-    settings = load_app_settings(config_path=cfg_file, providers_override_path=prov_file)
+    state_file = tmp_path / "state.json"
+    assert save_state_field(state_file, "modes", "default", "structured_json") is True
+
+    settings = load_app_settings(config_path=cfg_file, state_path=state_file)
     assert settings.modes.default == "structured_json"
     assert settings.modes.sentence_punctuation == "never"
 

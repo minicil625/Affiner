@@ -45,20 +45,6 @@ class TranscriptResult:
     headers: dict[str, str] = field(default_factory=dict)
 
 
-@dataclass
-class SingleCallResult:
-    """Returned by Gemini single-call audio-to-refined-prompt mode (Task 3.3)."""
-
-    transcript: str
-    output: str
-    backend: str = "gemini"
-    model: str = ""
-    ms: float = 0.0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    headers: dict[str, str] = field(default_factory=dict)
-
-
 class STTError(Exception):
     """Base normalized exception for STT backends."""
 

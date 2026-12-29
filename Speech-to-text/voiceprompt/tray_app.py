@@ -109,8 +109,6 @@ class TrayApp(BaseTrayApp[TrayState]):
         log_path: Path,
         ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
         on_vocab_added: Callable[[str], None] | None = None,
-        before_vocab_write: Callable[[], None] | None = None,
-        before_config_write: Callable[[], None] | None = None,
         get_idle_state: Callable[[], TrayState] | None = None,
         pause_recorder: Callable[[], None] | None = None,
         resume_recorder: Callable[[], None] | None = None,
@@ -135,8 +133,6 @@ class TrayApp(BaseTrayApp[TrayState]):
         self.vocab_path = vocab_path
         self.log_path = log_path
         self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
-        self.before_vocab_write = before_vocab_write
-        self.before_config_write = before_config_write
         self.pause_recorder = pause_recorder
         self.resume_recorder = resume_recorder
         self.get_hotkeys = get_hotkeys
@@ -146,7 +142,7 @@ class TrayApp(BaseTrayApp[TrayState]):
         )
         super().__init__(
             icon_name="VoicePromptAI",
-            icon_title="VoicePrompt AI (Cloud Free-Tier Edition)",
+            icon_title="VoicePrompt AI",
             get_idle_state=idle_fn,
             ui_runner=ui_runner,
         )
@@ -165,7 +161,6 @@ class TrayApp(BaseTrayApp[TrayState]):
                 parent_root=root,
                 config_path=self.config_path,
                 on_saved=self.on_reload,
-                before_config_write=self.before_config_write,
                 wait=False,
                 pause_recorder=self.pause_recorder,
                 resume_recorder=self.resume_recorder,
@@ -243,7 +238,7 @@ class TrayApp(BaseTrayApp[TrayState]):
                 ),
             ),
             MenuItem("Last Provider & Latency", Menu(_telemetry_items)),
-            MenuItem("Today's Shared Free Quota", Menu(_usage_items)),
+            MenuItem("Today's Usage", Menu(_usage_items)),
             MenuItem(
                 "Privacy",
                 Menu(
@@ -278,7 +273,6 @@ class TrayApp(BaseTrayApp[TrayState]):
                         thread_name="voiceprompt-vocab-reload",
                     ),
                     ui_runner=self.ui_runner,
-                    before_write=self.before_vocab_write,
                 ),
             ),
             MenuItem(

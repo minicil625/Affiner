@@ -14,13 +14,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
+from promptcore.desktop.win32_keys import release_modifiers, send_shortcut
 from promptcore.desktop.win32_process import (
     cancel_pending_clipboard_restore,
     schedule_clipboard_restore,
     write_clipboard_unicode_text,
 )
 from textprompt.config import AppSettings
-from textprompt.keys import release_modifiers, send_shortcut
 from textprompt.text_capture import (
     ClipboardBackup,
     get_clipboard_sequence_number,

@@ -8,7 +8,7 @@
 
 | Directory | Component | Description |
 |---|---|---|
-| [`promptcore/`](promptcore/) | Shared Core Engine & Desktop Primitives | Protected-span masking (`⟦n⟧`), `< 10 ms` deterministic rules, canonical tech vocabulary (`promptcore/data/vocabulary.txt`), multi-provider free-tier LLM router (HTTP/2 pooling, 600 ms hedging, shared `filelock` quota tracking), and `promptcore.desktop` (Win32 keys/process/elevation, single-thread Tk overlay/dialogs, runtime/watchdog, comment-preserving YAML I/O). |
+| [`promptcore/`](promptcore/) | Shared Core Engine & Desktop Primitives | Protected-span masking (`⟦n⟧`), `< 10 ms` deterministic rules, canonical tech vocabulary (`promptcore/data/vocabulary.txt`), multi-provider LLM router (Groq, Gemini, OpenRouter, and custom OpenAI-compatible endpoints like Ollama/LM Studio with HTTP/2 pooling and sequential 429/5xx failover), and `promptcore.desktop` (Win32 keys/process/elevation, single-thread Tk overlay/dialogs, runtime helpers, and read-only `config.yaml` + `state.json` persistence). |
 | [`Text-improvement/`](Text-improvement/) | **TextPrompt AI** (`textprompt`) | Global hotkey selection capture, local SymSpell typo + language guard (safe `symspell.json` cache), fast-path local refinement, in-place paste, clipboard restoration, and 1-step Undo. |
 | [`Speech-to-text/`](Speech-to-text/) | **VoicePrompt AI** (`voiceprompt`) | Push-to-Talk (`Ctrl+Win` hold) & Toggle recording, ONNX Silero VAD v5.1.2 silence trimming, Groq Whisper Turbo / Gemini Audio / optional local `faster-whisper` STT, incremental long-dictation transcription, and auto-paste. |
 | [`launch-video/`](launch-video/) | Launch Video v5 Pipeline | Deterministic 1080×1920 @ 60fps HTML/SVG + Playwright + FFmpeg renderer and Node.js 48 kHz procedural soundtrack generator (rendered `.mp4` files are excluded from Git and built locally or attached to Releases). |
@@ -18,7 +18,7 @@
 
 ## Quick Start (Windows 10 / 11)
 
-Both apps share API keys in **Windows Credential Manager** (service `PromptCore`) and daily free-tier quota tracking in `%APPDATA%\PromptCore\usage.json`, so you only enter free-tier keys once.
+Both apps share API keys in **Windows Credential Manager** (service `PromptCore`), so you only enter free-tier keys once. Tray menu toggles are saved automatically in `state.json` while keeping your `config.yaml` untouched.
 
 ### 1. TextPrompt AI (Selected Text)
 ```powershell
@@ -47,7 +47,7 @@ Both apps can run side-by-side without shortcut collisions:
 |---|---|---|
 | **Trigger / Record** | `Ctrl+Alt+Space` | Hold `Ctrl+Win` (PTT) or `Ctrl+Alt+Shift+Space` (Toggle) |
 | **Mode 1 — Clean Only** | `Ctrl+Alt+1` (one-shot) | `Ctrl+Alt+Shift+1` (set active) |
-| **Mode 2 — Clean + Improved** | `Ctrl+Alt+2` (one-shot) | `Ctrl+Alt+Shift+2` (set active) |
+| **Mode 2 — Enhanced Prompt** | `Ctrl+Alt+2` (one-shot) | `Ctrl+Alt+Shift+2` (set active) |
 | **Mode 3 — Structured JSON** | `Ctrl+Alt+3` (one-shot) | `Ctrl+Alt+Shift+3` (set active) / Hold `Shift` + PTT |
 | **Cycle Active Mode** | `Ctrl+Alt+M` | `Ctrl+Alt+Shift+M` |
 | **Undo / Re-run Last** | `Ctrl+Alt+Z` (Undo last replace) | `Ctrl+Alt+Shift+R` (Re-run last transcript, 0 STT quota) |
@@ -64,9 +64,9 @@ Both apps can run side-by-side without shortcut collisions:
 
 ## Privacy & Security
 
-- **Zero Secrets in Config:** API keys live strictly in Windows Credential Manager (`PromptCore`), never in `config.yaml` or `providers.yaml`, and logs automatically redact keys and bearer tokens.
+- **Zero Secrets in Config:** API keys live strictly in Windows Credential Manager (`PromptCore`), never in `config.yaml`, and logs automatically redact keys and bearer tokens.
 - **Excluded Apps:** When `KeePassXC.exe`, `1Password.exe`, or `Bitwarden.exe` is focused, both audio and text are forced 100% local (no cloud STT, LLM calls, pre-warming, or debug text logging).
-- **Offline Controls:** Toggle `stt.allow_cloud_audio`, `privacy.allow_cloud_text`, or `privacy.exclude_training_providers` live from the system tray menu or `config.yaml`.
+- **Offline Controls:** Toggle `stt.allow_cloud_audio`, `privacy.allow_cloud_text`, or `privacy.exclude_training_providers` live from the system tray menu (persisted to `state.json`) or edit `config.yaml` and click **Reload Config & Vocabulary**.
 
 ---
 

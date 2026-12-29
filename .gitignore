@@ -29,6 +29,7 @@ dist/
 *credentials*.json
 providers.yaml
 usage.json
+state.json
 
 # SymSpell cache & recorded eval caches
 *.pkl

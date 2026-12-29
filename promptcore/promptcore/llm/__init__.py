@@ -1,5 +1,5 @@
 """
-Cloud free-tier LLM backends, rate limiting, and latency-hedged routing for promptcore.
+Cloud and custom OpenAI-compatible LLM backends, in-memory daily counters, and sequential failover routing for promptcore.
 """
 
 from promptcore.llm.base import (

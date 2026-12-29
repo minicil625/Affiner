@@ -29,17 +29,16 @@ from promptcore.desktop.dialogs import (
 from promptcore.desktop.dialogs import is_start_with_windows_enabled as _shared_is_startup_enabled
 from promptcore.desktop.dialogs import set_start_with_windows as _shared_set_startup
 from promptcore.secrets import list_configured_providers
-from voiceprompt.config import get_user_config_dir, load_app_settings, save_config_field
+from voiceprompt.config import get_user_config_dir, load_app_settings, save_state_field
 
 logger = logging.getLogger(__name__)
 
 APP_REG_NAME: Final[str] = "VoicePromptAI"
 
 PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
-    "groq": ("Groq (Whisper Turbo STT + Llama 3.3 — Free)", "https://console.groq.com/keys"),
-    "gemini": ("Google AI Studio (Backup STT + Mode 3 JSON — Free)", "https://aistudio.google.com/apikey"),
-    "cerebras": ("Cerebras (Fast LLM Fallback — Free)", "https://cloud.cerebras.ai/"),
-    "openrouter": ("OpenRouter (:free LLM models — Free)", "https://openrouter.ai/keys"),
+    "groq": ("Groq (Recommended — Free Whisper STT + LLM)", "https://console.groq.com/keys"),
+    "gemini": ("Google AI Studio (Optional Backup STT + LLM)", "https://aistudio.google.com/apikey"),
+    "openrouter": ("OpenRouter (Optional :free LLM Backup)", "https://openrouter.ai/keys"),
 }
 
 _WIZARD_LOCK = threading.Lock()
@@ -60,7 +59,6 @@ def run_first_run_wizard_if_needed(
     parent_root: Any = None,
     config_path: Path | None = None,
     on_saved: Callable[[], None] | None = None,
-    before_config_write: Callable[[], None] | None = None,
     ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
     wait: bool = True,
     pause_recorder: Callable[[], None] | None = None,
@@ -68,8 +66,7 @@ def run_first_run_wizard_if_needed(
 ) -> bool:
     """
     If no API keys are configured in `PromptCore` (or `force=True`), display the
-    first-run onboarding wizard (Task 6.3). When `ui_runner` is supplied (e.g.
-    `StatusOverlay.run_on_ui_thread`), runs as a `Toplevel` on the single shared Tk thread.
+    first-run onboarding wizard.
     """
     if list_configured_providers() and not force:
         return True
@@ -78,7 +75,6 @@ def run_first_run_wizard_if_needed(
             _show_wizard_window,
             config_path=config_path,
             on_saved=on_saved,
-            before_config_write=before_config_write,
             pause_recorder=pause_recorder,
             resume_recorder=resume_recorder,
         ),
@@ -163,7 +159,6 @@ def _show_wizard_window(
     parent_root: Any = None,
     config_path: Path | None = None,
     on_saved: Callable[[], None] | None = None,
-    before_config_write: Callable[[], None] | None = None,
     on_close: Callable[[], None] | None = None,
     reload_threads: list[threading.Thread] | None = None,
     pause_recorder: Callable[[], None] | None = None,
@@ -285,17 +280,16 @@ def _show_wizard_window(
     def _save_and_continue() -> None:
         saved_any = save_wizard_api_keys(entries)
         selected_profile = profile_var.get()
-        if before_config_write is not None:
-            before_config_write()
-        save_config_field(cfg_file, "stt", "profile", selected_profile)
+        state_file = cfg_file.with_name("state.json")
+        save_state_field(state_file, "stt", "profile", selected_profile)
         if selected_profile != current_settings.stt.profile:
-            save_config_field(
-                cfg_file,
+            save_state_field(
+                state_file,
                 "stt",
                 "allow_cloud_audio",
                 selected_profile in ("stt_cloud", "stt_cloud_only"),
             )
-        save_config_field(cfg_file, "hotkeys", "push_to_talk", ptt_var.get())
+        save_state_field(state_file, "hotkeys", "push_to_talk", ptt_var.get())
         set_start_with_windows(startup_var.get())
         run_post_wizard_reload(on_saved, reload_threads)
         if saved_any:

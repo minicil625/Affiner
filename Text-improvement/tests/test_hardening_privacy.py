@@ -51,14 +51,13 @@ def test_chaos_all_providers_offline_falls_back_cleanly_in_all_3_modes(tmp_path:
     never raise an unhandled exception and always return usable deterministic fallback output.
     """
     settings = AppSettings()
-    settings.routing.clean_only.hedge.enabled = False
     chaos_backend = FailingChaosBackend()
 
     engine = PromptEngine(
         settings=settings,
         input_type="typed",
         backend=chaos_backend,
-        rate_limiter=RateLimiter(usage_file=tmp_path / "usage.json"),
+        rate_limiter=RateLimiter(),
     )
     engine.router._key_getter = lambda _: "valid-key"
 
@@ -93,7 +92,7 @@ def test_privacy_excluded_apps_and_allow_cloud_false_make_zero_network_calls(tmp
         settings=settings,
         input_type="typed",
         backend=chaos_backend,
-        rate_limiter=RateLimiter(usage_file=tmp_path / "usage.json"),
+        rate_limiter=RateLimiter(),
     )
     engine.router._key_getter = lambda _: "valid-key"
 

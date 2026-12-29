@@ -30,7 +30,7 @@ from typing import Any
 from rapidfuzz.distance import Levenshtein
 
 from promptcore.config import CoreSettings
-from promptcore.llm.base import EarlyAbortCheck, LLMResult
+from promptcore.llm.base import LLMResult
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
 from promptcore.llm.rate_limiter import RateLimiter
 from promptcore.prompt_engine import PromptEngine, is_answering_prefix
@@ -220,7 +220,6 @@ class RecordedResponseBackend:
         *,
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 256,
-        stream: bool = False,
         stop: list[str] | None = None,
     ) -> Path:
         key_payload = json.dumps(
@@ -229,7 +228,6 @@ class RecordedResponseBackend:
                 "user": user,
                 "json_schema": json_schema,
                 "max_tokens": max_tokens,
-                "stream": stream,
                 "stop": stop,
             },
             sort_keys=True,
@@ -249,11 +247,7 @@ class RecordedResponseBackend:
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 256,
         timeout_s: float = 1.5,
-        stream: bool = False,
         stop: list[str] | None = None,
-        on_first_token: Any = None,
-        early_abort_check: EarlyAbortCheck | None = None,
-        cancel_event: Any = None,
     ) -> LLMResult:
         cfile = self._cache_file(
             provider,
@@ -262,13 +256,12 @@ class RecordedResponseBackend:
             user,
             json_schema=json_schema,
             max_tokens=max_tokens,
-            stream=stream,
             stop=stop,
         )
         if cfile.exists():
             data = json.loads(cfile.read_text(encoding="utf-8"))
-            if on_first_token:
-                on_first_token()
+            data.pop("ttft_ms", None)
+            data.pop("hedged", None)
             return LLMResult(**data)
 
         if self.live_backend is not None:
@@ -282,11 +275,7 @@ class RecordedResponseBackend:
                 json_schema=json_schema,
                 max_tokens=max_tokens,
                 timeout_s=timeout_s,
-                stream=stream,
                 stop=stop,
-                on_first_token=on_first_token,
-                early_abort_check=early_abort_check,
-                cancel_event=cancel_event,
             )
             cfile.write_text(
                 json.dumps(
@@ -294,7 +283,6 @@ class RecordedResponseBackend:
                         "text": res.text,
                         "provider": res.provider,
                         "model": res.model,
-                        "ttft_ms": res.ttft_ms,
                         "total_ms": res.total_ms,
                         "input_tokens": res.input_tokens,
                         "output_tokens": res.output_tokens,
@@ -308,11 +296,9 @@ class RecordedResponseBackend:
         # Deterministic offline synthesizer when running without live keys
         m = re.search(r"<(?:input_text|transcript)>([\s\S]*?)</(?:input_text|transcript)>", user)
         inner = m.group(1).strip() if m else user.strip()
-        if on_first_token:
-            on_first_token()
 
         if json_schema is not None and "goal" in json.dumps(json_schema):
-            payload = {
+            payload: dict[str, Any] = {
                 "goal": inner,
                 "context": {},
                 "requirements": [inner],
@@ -320,16 +306,15 @@ class RecordedResponseBackend:
                 "steps": [f"Execute: {inner}"],
                 "expected_output": "Completed task",
             }
-            return LLMResult(text=json.dumps(payload), provider=provider, model=model, ttft_ms=15.0, total_ms=25.0)
+            return LLMResult(text=json.dumps(payload), provider=provider, model=model, total_ms=25.0)
 
         if json_schema is not None:
             payload2 = {
-                "clean": inner,
                 "enhanced": f"{inner} Include clear error handling, type annotations, and unit tests.",
             }
-            return LLMResult(text=json.dumps(payload2), provider=provider, model=model, ttft_ms=15.0, total_ms=25.0)
+            return LLMResult(text=json.dumps(payload2), provider=provider, model=model, total_ms=25.0)
 
-        return LLMResult(text=f"<output>{inner}</output>", provider=provider, model=model, ttft_ms=10.0, total_ms=20.0)
+        return LLMResult(text=f"<output>{inner}</output>", provider=provider, model=model, total_ms=20.0)
 
 
 def run_evaluation_suite(
@@ -356,16 +341,14 @@ def run_evaluation_suite(
         except Exception:
             typo_hook = None
 
+    del usage_dir
     settings = CoreSettings()
-    settings.routing.clean_only.hedge.enabled = False
     backend = RecordedResponseBackend(
         cache_dir=recorded_dir,
         live_backend=OpenAICompatibleBackend() if live else None,
         throttle_s=2.1 if live else 0.0,
     )
-    limiter = RateLimiter(
-        usage_file=(usage_dir / "eval_usage.json") if usage_dir else (recorded_dir / "eval_usage.json")
-    )
+    limiter = RateLimiter()
 
     engine = PromptEngine(
         settings=settings,

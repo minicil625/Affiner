@@ -1,28 +1,24 @@
 """
-LLMBackend protocol, LLMResult container, and normalized exception types (§4.1, §4.5).
+LLMBackend protocol, LLMResult container, and normalized exception types.
 """
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
 @dataclass
 class LLMResult:
-    """Normalized result returned by any LLM backend or RuleBackend."""
+    """Normalized result returned by an LLM backend."""
 
     text: str
     provider: str
     model: str
-    ttft_ms: float = 0.0
     total_ms: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
     headers: dict[str, str] = field(default_factory=dict)
-    hedged: bool = False
 
 
 class LLMError(Exception):
@@ -75,14 +71,11 @@ class LLMTimeoutError(LLMError):
 
 
 class LLMGuardAbortedError(LLMError):
-    """Streaming early-abort or post-generation guard rejected output."""
-
-
-EarlyAbortCheck = Callable[[str], bool]
+    """Post-generation safety guard rejected output."""
 
 
 class LLMBackend(Protocol):
-    """Protocol implemented by OpenAICompatibleBackend and RuleBackend."""
+    """Protocol implemented by OpenAICompatibleBackend."""
 
     def generate(
         self,
@@ -94,11 +87,7 @@ class LLMBackend(Protocol):
         json_schema: dict[str, Any] | None = None,
         max_tokens: int = 256,
         timeout_s: float = 1.5,
-        stream: bool = False,
         stop: list[str] | None = None,
-        on_first_token: Callable[[], None] | None = None,
-        early_abort_check: EarlyAbortCheck | None = None,
-        cancel_event: threading.Event | None = None,
     ) -> LLMResult:
         ...
 

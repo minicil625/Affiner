@@ -12,10 +12,16 @@ import pytest
 
 import textprompt.injector as injector_mod
 import textprompt.text_capture as capture_mod
+from promptcore.desktop.win32_keys import (
+    VK_CONTROL,
+    VK_MENU,
+    VK_SHIFT,
+    VK_SPACE,
+    parse_shortcut_vks,
+)
 from textprompt.config import AppSettings, load_app_settings
 from textprompt.hotkeys import shortcut_to_pynput_format, shortcut_to_win32_modifiers_and_vk
 from textprompt.injector import UndoManager, perform_undo, replace_selection
-from textprompt.keys import VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE, parse_shortcut_vks
 from textprompt.text_capture import ClipboardBackup, capture_selection
 
 

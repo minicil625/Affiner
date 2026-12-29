@@ -1,9 +1,7 @@
 """
-Task 0.3 — `promptcore/scripts/check_providers.py`
-Verifies configured API keys via `GET /models`, lists free models, measures real TTFT
-and total latency (p50/p95) from your network connection on 10 / 50 / 150-word inputs,
-writes `%APPDATA%\\PromptCore\\providers.yaml` and `benchmark_results.md`, and prints a
-recommended per-mode routing chain.
+`promptcore/scripts/check_providers.py`
+Verifies configured provider API keys via `GET /models`, benchmarks total latency (p50/p95)
+on 10 / 50 / 150-word inputs, writes `benchmark_results.md`, and prints a recommended routing chain.
 """
 
 from __future__ import annotations
@@ -13,9 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from promptcore.config import CoreSettings, get_appdata_dir
+from promptcore.config import CoreSettings
+from promptcore.llm.net import ConnectionManager
 from promptcore.llm.openai_compat import OpenAICompatibleBackend
 from promptcore.llm.providers import PRESETS
 from promptcore.prompts.builder import build_system_prompt, build_user_message
@@ -23,7 +20,6 @@ from promptcore.prompts.schemas import StructuredPrompt, extract_json_object
 from promptcore.secrets import get as get_secret
 from promptcore.secrets import redact_key
 
-# Sample prompts of ~10, ~50, and ~150 words
 BENCH_INPUTS: dict[str, str] = {
     "10w": "pls fix teh connection timeout bug in ⟦0⟧ right now",
     "50w": (
@@ -59,55 +55,46 @@ def check_and_benchmark(
     output_md_path: Path | None = None,
 ) -> dict[str, Any]:
     cfg = settings or CoreSettings()
-    backend = OpenAICompatibleBackend()
+    base_urls = {name: p.base_url for name, p in cfg.providers.items() if p.base_url}
+    backend = OpenAICompatibleBackend(conn_manager=ConnectionManager(base_urls=base_urls))
     report_rows: list[dict[str, Any]] = []
-    discovered_providers: dict[str, Any] = {}
 
     print("=====================================================================")
-    print("  PromptCore — Cloud Free-Tier Provider Check & Latency Benchmark")
+    print("  PromptCore — Provider Check & Latency Benchmark")
     print("=====================================================================\n")
 
     for name, prov_cfg in cfg.providers.items():
-        api_key = get_secret(name)
-        if not api_key:
-            print(f"[-] {name:<14}: Skipped (no API key in 'PromptCore' keyring)")
-            continue
-
         preset = PRESETS.get(name)
         if not preset:
             continue
+        api_key = get_secret(name)
+        if preset.requires_api_key and not api_key:
+            print(f"[-] {name:<12}: Skipped (no API key in 'PromptCore' keyring)")
+            continue
+        if name == "custom" and (not prov_cfg.enabled or not prov_cfg.base_url.strip()):
+            print(f"[-] {name:<12}: Skipped (custom provider disabled or base_url empty)")
+            continue
 
         client = backend.conn_manager.get_client(name)
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         try:
-            resp = client.get("/models", headers={"Authorization": f"Bearer {api_key}"}, timeout=5.0)
+            resp = client.get("/models", headers=headers, timeout=5.0)
             if resp.status_code >= 400:
-                print(f"[!] {name:<14}: /models failed with HTTP {resp.status_code}")
-                discovered_providers[name] = {
-                    "enabled": False,
-                    "models": {
-                        "fast": prov_cfg.models.fast,
-                        "quality": prov_cfg.models.quality,
-                    },
-                    "limits": prov_cfg.limits.model_dump(),
-                }
+                print(f"[!] {name:<12}: /models failed with HTTP {resp.status_code}")
                 continue
             models_data = resp.json().get("data", [])
             model_ids = [m.get("id", "") for m in models_data if isinstance(m, dict) and m.get("id")]
             if name == "openrouter":
                 model_ids = [m for m in model_ids if m.endswith(":free")]
-            print(f"[✓] {name:<14}: Key verified ({len(model_ids)} models available)")
+            print(f"[✓] {name:<12}: Verified ({len(model_ids)} models available)")
         except Exception as exc:
-            print(f"[!] {name:<14}: Connection error during /models check: {redact_key(str(exc))}")
+            print(f"[!] {name:<12}: Connection error during /models check: {redact_key(str(exc))}")
             continue
 
-        # Benchmark fast model (Mode 1 streamed) and quality model (Mode 3 JSON)
-        last_headers: dict[str, str] = {}
-        any_succeeded = False
-        for role, model_name, mode, stream in [
-            ("fast", prov_cfg.models.fast, "clean_only", True),
-            ("quality", prov_cfg.models.quality, "structured_json", False),
+        for role, model_name, mode in [
+            ("fast", prov_cfg.models.fast, "clean_only"),
+            ("quality", prov_cfg.models.quality, "structured_json"),
         ]:
-            ttfts: list[float] = []
             totals: list[float] = []
             tps_list: list[float] = []
             json_ok = True
@@ -126,11 +113,8 @@ def check_and_benchmark(
                         json_schema=schema,
                         max_tokens=220 if mode == "clean_only" else 350,
                         timeout_s=4.5,
-                        stream=stream,
                         stop=["</output>"] if mode == "clean_only" else None,
                     )
-                    any_succeeded = True
-                    ttfts.append(res.ttft_ms)
                     totals.append(res.total_ms)
                     if res.total_ms > 0 and res.output_tokens > 0:
                         tps_list.append(res.output_tokens / (res.total_ms / 1000.0))
@@ -139,8 +123,6 @@ def check_and_benchmark(
                             StructuredPrompt.model_validate(extract_json_object(res.text))
                         except Exception:
                             json_ok = False
-                    if res.headers:
-                        last_headers.update({k.lower(): v for k, v in res.headers.items()})
                 except Exception as exc:
                     print(f"    [!] {name}.{role} ({model_name}) failed on {label}: {redact_key(str(exc))}")
                     if mode == "structured_json":
@@ -149,11 +131,10 @@ def check_and_benchmark(
             if totals:
                 p50_ms = statistics.median(totals)
                 p95_ms = _percentile(totals, 95.0)
-                ttft_p50 = statistics.median(ttfts)
                 avg_tps = statistics.mean(tps_list) if tps_list else 0.0
                 print(
                     f"    -> {name}.{role:<7} ({model_name}): "
-                    f"TTFT p50={ttft_p50:.0f}ms | Total p50={p50_ms:.0f}ms p95={p95_ms:.0f}ms | {avg_tps:.0f} tok/s"
+                    f"Total p50={p50_ms:.0f}ms p95={p95_ms:.0f}ms | {avg_tps:.0f} tok/s"
                 )
                 report_rows.append(
                     {
@@ -161,7 +142,6 @@ def check_and_benchmark(
                         "role": role,
                         "model": model_name,
                         "mode": mode,
-                        "ttft_p50_ms": round(ttft_p50, 1),
                         "total_p50_ms": round(p50_ms, 1),
                         "total_p95_ms": round(p95_ms, 1),
                         "tok_per_s": round(avg_tps, 1),
@@ -169,50 +149,11 @@ def check_and_benchmark(
                     }
                 )
 
-        limits_dict = prov_cfg.limits.model_dump()
-        for hdr_key, lim_field in (
-            ("x-ratelimit-limit-requests", "rpd" if name == "groq" else "rpm"),
-            ("x-ratelimit-limit-requests-minute", "rpm"),
-            ("x-ratelimit-limit-requests-day", "rpd"),
-            ("x-ratelimit-limit-tokens", "tpm"),
-            ("x-ratelimit-limit-tokens-minute", "tpm"),
-            ("x-ratelimit-limit-tokens-day", "tpd"),
-        ):
-            raw_val = last_headers.get(hdr_key)
-            if raw_val:
-                try:
-                    parsed_val = int(float(raw_val.strip()))
-                    if parsed_val > 0:
-                        limits_dict[lim_field] = parsed_val
-                except ValueError:
-                    pass
-
-        discovered_providers[name] = {
-            "enabled": any_succeeded,
-            "models": {
-                "fast": prov_cfg.models.fast,
-                "quality": prov_cfg.models.quality,
-            },
-            "limits": limits_dict,
-        }
-
     backend.close()
 
-    appdata_providers_path = get_appdata_dir() / "providers.yaml"
-    if discovered_providers:
-        appdata_providers_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = appdata_providers_path.with_suffix(".yaml.tmp")
-        tmp_path.write_text(
-            yaml.safe_dump({"providers": discovered_providers}, sort_keys=False),
-            encoding="utf-8",
-        )
-        tmp_path.replace(appdata_providers_path)
-        print(f"\n[✓] Saved verified provider configuration to: {appdata_providers_path}")
-
-    # Build recommended routing order from measured latencies
     fast_rows = sorted(
         [r for r in report_rows if r["role"] == "fast"],
-        key=lambda r: (r["ttft_p50_ms"], r["total_p50_ms"]),
+        key=lambda r: r["total_p50_ms"],
     )
     quality_rows = sorted(
         [r for r in report_rows if r["role"] == "quality" and r["json_ok"]],
@@ -232,23 +173,23 @@ def check_and_benchmark(
 
     md_path = output_md_path or Path("benchmark_results.md")
     lines = [
-        "# Cloud Free-Tier Provider Benchmark Results",
+        "# Provider Benchmark Results",
         "",
         f"Generated: `{time.strftime('%Y-%m-%d %H:%M:%S')}`",
         "",
-        "| Provider | Alias | Model | Mode | TTFT p50 (ms) | Total p50 (ms) | Total p95 (ms) | Tokens/s | JSON OK |",
-        "|---|---|---|---|---:|---:|---:|---:|:---:|",
+        "| Provider | Alias | Model | Mode | Total p50 (ms) | Total p95 (ms) | Tokens/s | JSON OK |",
+        "|---|---|---|---|---:|---:|---:|:---:|",
     ]
     for r in report_rows:
         json_badge = "✓" if r["json_ok"] else "✗"
         lines.append(
             f"| `{r['provider']}` | `{r['role']}` | `{r['model']}` | `{r['mode']}` | "
-            f"{r['ttft_p50_ms']} | {r['total_p50_ms']} | {r['total_p95_ms']} | {r['tok_per_s']} | {json_badge} |"
+            f"{r['total_p50_ms']} | {r['total_p95_ms']} | {r['tok_per_s']} | {json_badge} |"
         )
     md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"[✓] Wrote benchmark report to: {md_path.resolve()}")
 
-    return {"rows": report_rows, "providers_yaml": str(appdata_providers_path)}
+    return {"rows": report_rows}
 
 
 if __name__ == "__main__":

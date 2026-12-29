@@ -4,7 +4,7 @@ Architecture:
   - Named Win32 single-instance mutex (`Global\\TextPromptAI_SingleInstance_Mutex`)
   - Rotating log in `%APPDATA%\\TextPrompt\\logs\\textprompt.log` with automatic API key redaction
   - Hotkey thread (`RegisterHotKey`) -> `queue.Queue` -> 1 worker thread (capture -> process -> replace)
-  - Live `watchdog` hot-reloading of `config.yaml`, `vocabulary.txt`, `shorthand.txt`, and `providers.yaml`
+  - Manual tray reload of `config.yaml`, `state.json`, `vocabulary.txt`, and `shorthand.txt`
 """
 
 from __future__ import annotations
@@ -19,9 +19,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Final
 
+from promptcore.desktop.overlay import StatusOverlay
 from promptcore.desktop.runtime import KeyRedactingFormatter
 from promptcore.desktop.runtime import SingleInstanceLock as _SharedSingleInstanceLock
 from promptcore.desktop.runtime import setup_logging as _shared_setup_logging
+from promptcore.desktop.sounds import SoundPlayer
 from promptcore.desktop.win32_process import cancel_pending_clipboard_restore
 from promptcore.prompt_engine import ProcessResult, PromptEngine
 from promptcore.prompts.builder import ModeName
@@ -30,16 +32,13 @@ from promptcore.secrets import clear_cache as clear_secret_cache
 from promptcore.vocab import Vocabulary
 from textprompt.config import (
     AppSettings,
-    ConfigWatcher,
     get_textprompt_appdata_dir,
     get_user_config_dir,
     load_app_settings,
-    save_config_field,
+    save_state_field,
 )
 from textprompt.hotkeys import HotkeyEvent, HotkeyManager
 from textprompt.injector import UndoManager, perform_undo, replace_selection
-from textprompt.overlay import StatusOverlay
-from textprompt.sounds import SoundPlayer
 from textprompt.text_capture import capture_selection, get_foreground_window_info, restore_clipboard
 from textprompt.tray_app import TrayApp
 from textprompt.typo import TypoEngine
@@ -82,7 +81,7 @@ class SingleInstanceLock(_SharedSingleInstanceLock):
 class TextPromptOrchestrator:
     """
     Coordinates hotkeys, selection capture, `PromptEngine`, clipboard injection,
-    tray state, overlay pill, and live config hot-reload.
+    tray state, overlay pill, and manual config reload.
     """
 
     def __init__(
@@ -95,17 +94,23 @@ class TextPromptOrchestrator:
         self.project_dir = project_dir or get_user_config_dir()
         self._cli_notices_stderr = cli_notices_stderr
         self.config_path = self.project_dir / "config.yaml"
+        self.state_path = self.project_dir / "state.json"
         self.vocab_path = self.project_dir / "vocabulary.txt"
         self.shorthand_path = self.project_dir / "shorthand.txt"
         self.log_path = setup_logging()
 
-        self.settings: AppSettings = load_app_settings(self.config_path)
+        self.settings: AppSettings = load_app_settings(self.config_path, state_path=self.state_path)
         self.active_mode: ModeName = self.settings.modes.default
         self._last_telemetry: dict[str, str] = {}
         self._telemetry_lock = threading.Lock()
         self._reload_lock = threading.Lock()
 
-        self.overlay = StatusOverlay(enabled=self.settings.ui.overlay)
+        self.overlay = StatusOverlay(
+            enabled=self.settings.ui.overlay,
+            use_caret=True,
+            progress_auto_hide_ms=6000,
+            thread_name="status-overlay",
+        )
         self.sounds = SoundPlayer(
             enabled=self.settings.ui.sounds,
             done_sound=self.settings.ui.done_sound,
@@ -170,12 +175,7 @@ class TextPromptOrchestrator:
             log_path=self.log_path,
             ui_runner=self.overlay.run_on_ui_thread,
             on_vocab_added=self._on_vocabulary_word_added,
-            before_vocab_write=lambda: self.watcher.suppress_file("vocabulary.txt"),
             get_hotkeys=self._get_hotkeys_snapshot,
-        )
-        self.watcher = ConfigWatcher(
-            project_dir=self.project_dir,
-            on_file_changed=self._on_watched_file_changed,
         )
 
     def _get_hotkeys_snapshot(self) -> dict[str, str]:
@@ -195,7 +195,6 @@ class TextPromptOrchestrator:
             return dict(self._last_telemetry)
 
     def _on_vocabulary_word_added(self, word: str) -> None:
-        self.watcher.suppress_file("vocabulary.txt")
         self.reload_all()
         self._notify_user(f"Added '{word}' to vocabulary", color="#10b981")
 
@@ -211,8 +210,7 @@ class TextPromptOrchestrator:
         with self._reload_lock:
             self.active_mode = mode
             self.settings.modes.default = self.active_mode
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "modes", "default", self.active_mode)
+            save_state_field(self.state_path, "modes", "default", self.active_mode)
             active = self.active_mode
         self.sounds.play_mode_switch(active)
         self.overlay.show_toast(MODE_LABELS[active], duration_ms=1100, color="#3b82f6")
@@ -224,8 +222,7 @@ class TextPromptOrchestrator:
             next_mode = MODE_CYCLE_ORDER[(idx + 1) % len(MODE_CYCLE_ORDER)]
             self.active_mode = next_mode
             self.settings.modes.default = next_mode
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "modes", "default", next_mode)
+            save_state_field(self.state_path, "modes", "default", next_mode)
         self.sounds.play_mode_switch(next_mode)
         self.overlay.show_toast(MODE_LABELS[next_mode], duration_ms=1100, color="#3b82f6")
         logger.info("Active mode switched to: %s", next_mode)
@@ -235,8 +232,7 @@ class TextPromptOrchestrator:
         with self._reload_lock:
             new_val = not self.settings.privacy.allow_cloud_text
             self.settings.privacy.allow_cloud_text = new_val
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "privacy", "allow_cloud_text", new_val)
+            save_state_field(self.state_path, "privacy", "allow_cloud_text", new_val)
         self.tray.set_state("idle" if new_val else "offline")
         self._notify_user(
             "Cloud LLMs enabled" if new_val else "Local rules-only mode active",
@@ -247,24 +243,19 @@ class TextPromptOrchestrator:
         with self._reload_lock:
             new_val = not self.settings.privacy.exclude_training_providers
             self.settings.privacy.exclude_training_providers = new_val
-            self.watcher.suppress_file("config.yaml")
-            save_config_field(self.config_path, "privacy", "exclude_training_providers", new_val)
+            save_state_field(self.state_path, "privacy", "exclude_training_providers", new_val)
         self._notify_user(
             "Excluded training providers" if new_val else "All enabled providers allowed",
             color="#3b82f6",
         )
 
-    def _on_watched_file_changed(self, changed_path: Path) -> None:
-        fname = changed_path.name.lower()
-        logger.info("Detected change in %s; hot-reloading...", fname)
-        self.reload_all()
-
     def reload_all(self) -> None:
-        """Hot-reload `config.yaml`, `vocabulary.txt`, `shorthand.txt`, and `providers.yaml`."""
+        """Reload `config.yaml`, `state.json`, `vocabulary.txt`, and `shorthand.txt`."""
         hotkeys_to_reload = None
         with self._reload_lock:
             new_settings = load_app_settings(
                 self.config_path,
+                state_path=self.state_path,
                 on_error=lambda msg: self._notify_user(msg, color="#ef4444"),
                 fallback=self.settings,
             )
@@ -275,12 +266,9 @@ class TextPromptOrchestrator:
             if new_settings.modes.default != old_default_mode:
                 self.active_mode = new_settings.modes.default
             self.engine.settings = new_settings
+            self.engine.sync_base_urls()
             self.engine.router.settings = new_settings
             self.engine.router.reset_state()
-            self.engine.router.rate_limiter.update_limits(
-                {name: p.limits for name, p in new_settings.providers.items()},
-                safety_margin=new_settings.routing.quota_safety_margin,
-            )
 
             vocab = Vocabulary.from_file(self.vocab_path)
             shorthand_map = load_shorthand_file(self.shorthand_path)
@@ -516,10 +504,9 @@ class TextPromptOrchestrator:
             wait=True,
         )
         self.tray.start()
-        self.watcher.start()
         self.hotkeys.start()
 
-        # Warm provider connections in background at startup (§4.7)
+        # Warm provider connections in background at startup
         if self.settings.privacy.allow_cloud_text:
             threading.Thread(target=self.engine.warmup, daemon=True, name="startup-warmup").start()
 
@@ -552,7 +539,6 @@ class TextPromptOrchestrator:
             pending_backup = cancel_pending_clipboard_restore()
             if pending_backup is not None:
                 restore_clipboard(pending_backup)
-            self.watcher.stop()
             self.overlay.stop()
             self.tray.stop()
             self.engine.close()

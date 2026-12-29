@@ -1,5 +1,5 @@
 """
-Typed configuration schema for promptcore (Section 4.14).
+Typed configuration schema for promptcore.
 Shared between TextPrompt AI and VoicePrompt AI.
 """
 
@@ -18,59 +18,36 @@ class ModelAliases(BaseModel):
     quality: str
 
 
-class ProviderLimits(BaseModel):
-    rpm: int = 30
-    rpd: int = 1000
-    tpm: int = 30000
-    tpd: int = 500000
-
-
 class ProviderConfig(BaseModel):
     enabled: bool = True
     models: ModelAliases
-    limits: ProviderLimits = Field(default_factory=ProviderLimits)
-
-
-class HedgeConfig(BaseModel):
-    enabled: bool = False
-    after_ms: int = 600
-    trigger: Literal["first_token", "full_response"] = "first_token"
+    base_url: str = ""
 
 
 class ModeRouteConfig(BaseModel):
     chain: list[str]
-    stream: bool = False
-    hedge: HedgeConfig = Field(default_factory=HedgeConfig)
-    timeout_ms: int = 1500
+    timeout_ms: int = 2000
 
 
 class RoutingConfig(BaseModel):
     clean_only: ModeRouteConfig = Field(
         default_factory=lambda: ModeRouteConfig(
-            chain=["groq.fast", "cerebras.fast", "gemini.fast", "openrouter.fast"],
-            stream=True,
-            hedge=HedgeConfig(enabled=True, after_ms=600, trigger="first_token"),
-            timeout_ms=1500,
+            chain=["groq.fast", "gemini.fast", "openrouter.fast", "custom.fast"],
+            timeout_ms=2500,
         )
     )
     clean_plus_improved: ModeRouteConfig = Field(
         default_factory=lambda: ModeRouteConfig(
-            chain=["groq.quality", "gemini.quality", "cerebras.quality", "openrouter.quality"],
-            stream=False,
-            hedge=HedgeConfig(enabled=False, after_ms=1600, trigger="full_response"),
+            chain=["groq.quality", "gemini.quality", "openrouter.quality", "custom.quality"],
             timeout_ms=5000,
         )
     )
     structured_json: ModeRouteConfig = Field(
         default_factory=lambda: ModeRouteConfig(
-            chain=["gemini.quality", "groq.quality", "cerebras.quality", "openrouter.quality"],
-            stream=False,
-            hedge=HedgeConfig(enabled=False, after_ms=1600, trigger="full_response"),
+            chain=["gemini.quality", "groq.quality", "openrouter.quality", "custom.quality"],
             timeout_ms=4000,
         )
     )
-    latency_ranking: bool = True
-    quota_safety_margin: float = Field(default=0.10, ge=0.0, le=0.50)
 
 
 class PrivacyConfig(BaseModel):
@@ -105,15 +82,6 @@ def default_providers() -> dict[str, ProviderConfig]:
                 fast="llama-3.1-8b-instant",
                 quality="llama-3.3-70b-versatile",
             ),
-            limits=ProviderLimits(rpm=30, rpd=14400, tpm=6000, tpd=500000),
-        ),
-        "cerebras": ProviderConfig(
-            enabled=True,
-            models=ModelAliases(
-                fast="llama3.1-8b",
-                quality="llama-3.3-70b",
-            ),
-            limits=ProviderLimits(rpm=30, rpd=14400, tpm=60000, tpd=1000000),
         ),
         "gemini": ProviderConfig(
             enabled=True,
@@ -121,31 +89,21 @@ def default_providers() -> dict[str, ProviderConfig]:
                 fast="gemini-2.5-flash-lite",
                 quality="gemini-2.5-flash-lite",
             ),
-            limits=ProviderLimits(rpm=15, rpd=1000, tpm=250000, tpd=1000000),
         ),
         "openrouter": ProviderConfig(
-            enabled=True,
+            enabled=False,
             models=ModelAliases(
                 fast="meta-llama/llama-3.2-3b-instruct:free",
                 quality="meta-llama/llama-3.3-70b-instruct:free",
             ),
-            limits=ProviderLimits(rpm=20, rpd=50, tpm=40000, tpd=200000),
         ),
-        "github_models": ProviderConfig(
+        "custom": ProviderConfig(
             enabled=False,
+            base_url="http://localhost:11434/v1",
             models=ModelAliases(
-                fast="gpt-4o-mini",
-                quality="gpt-4o",
+                fast="llama3.2",
+                quality="llama3.2",
             ),
-            limits=ProviderLimits(rpm=10, rpd=150, tpm=8000, tpd=100000),
-        ),
-        "mistral": ProviderConfig(
-            enabled=False,
-            models=ModelAliases(
-                fast="mistral-small-latest",
-                quality="mistral-small-latest",
-            ),
-            limits=ProviderLimits(rpm=10, rpd=500, tpm=50000, tpd=500000),
         ),
     }
 

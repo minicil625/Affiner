@@ -24,7 +24,6 @@ hiddenimports = (
         "win32timezone",
         "h2",
         "httpcore",
-        "watchdog.observers.read_directory_changes",
     ]
 )
 

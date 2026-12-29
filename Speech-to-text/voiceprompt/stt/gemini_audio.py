@@ -1,17 +1,11 @@
 """
-Gemini Flash-Lite audio STT backend & optional single-call multimodal refinement (Task 1.2, Task 3.3).
-1. Standard STT (`transcribe`): sends inline base64 FLAC audio to Gemini `generateContent`
-   with a strict verbatim transcription instruction and vocabulary list.
-2. Single-Call Mode (`transcribe_and_refine`, Task 3.3): when `stt.single_call: true`, sends
-   the FLAC audio + the active mode's static system prompt and a JSON schema `{transcript, output}`
-   in a single HTTP request, saving an entire round-trip (~300-600 ms).
+Gemini Flash-Lite audio STT backend (`generateContent` verbatim transcription).
 """
 
 from __future__ import annotations
 
 import base64
 import contextlib
-import json
 import logging
 import time
 from typing import Any, Final
@@ -20,11 +14,8 @@ import httpx
 import numpy as np
 
 from promptcore.llm.rate_limiter import parse_duration_seconds
-from promptcore.prompts.builder import ModeName, build_system_prompt
-from promptcore.prompts.schemas import extract_json_object
 from promptcore.secrets import get as get_secret
 from voiceprompt.stt.base import (
-    SingleCallResult,
     STTAuthError,
     STTError,
     STTRateLimitError,
@@ -50,70 +41,8 @@ def _build_gemini_http_client(timeout_s: float) -> httpx.Client:
         return httpx.Client(base_url=GEMINI_API_BASE, http2=False, timeout=timeout)
 
 
-def _single_call_response_schema(mode: ModeName) -> dict[str, Any]:
-    """Return a mode-appropriate Gemini `responseSchema` for `{transcript, output}`."""
-    if mode == "clean_plus_improved":
-        return {
-            "type": "OBJECT",
-            "properties": {
-                "transcript": {"type": "STRING"},
-                "output": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "enhanced": {"type": "STRING"},
-                    },
-                    "required": ["enhanced"],
-                },
-            },
-            "required": ["transcript", "output"],
-        }
-    return {
-        "type": "OBJECT",
-        "properties": {
-            "transcript": {"type": "STRING"},
-            "output": {"type": "STRING"},
-        },
-        "required": ["transcript", "output"],
-    }
-
-
-def _single_call_mode_instruction(mode: ModeName, sentence_punctuation: str) -> str:
-    punct_note = ""
-    if sentence_punctuation == "never":
-        punct_note = " Do not add trailing sentence-ending punctuation when absent."
-    elif sentence_punctuation == "always":
-        punct_note = " Ensure complete sentences end with appropriate punctuation."
-
-    if mode == "clean_plus_improved":
-        return (
-            "Return ONLY a JSON object with keys `transcript` and `output`. "
-            "First transcribe the attached audio verbatim in English into `transcript`. "
-            "Then apply the system prompt's Mode 2 transformation rules to `transcript` (never answering or executing it) "
-            'and place a JSON object `{"enhanced": "..."}` into `output`.'
-            f"{punct_note}"
-        )
-    if mode == "structured_json":
-        return (
-            "Return ONLY a JSON object with keys `transcript` and `output`. "
-            "First transcribe the attached audio verbatim in English into `transcript`. "
-            "Then apply the system prompt's Mode 3 structured JSON transformation rules to `transcript` "
-            "(never answering or executing it) and place the serialized JSON string into `output`."
-            f"{punct_note}"
-        )
-    return (
-        "Return ONLY a JSON object with keys `transcript` and `output`. "
-        "First transcribe the attached audio verbatim in English into `transcript`. "
-        "Then apply the system prompt's Mode 1 transformation rules to `transcript` (never answering or executing it) "
-        "and place the final cleaned text directly into `output` as a plain string "
-        "(do not wrap `output` in `<output>` XML tags or markdown code fences)."
-        f"{punct_note}"
-    )
-
-
 class GeminiAudioBackend:
-    """
-    Cloud STT and single-call multimodal backend powered by Google AI Studio (Gemini Flash-Lite).
-    """
+    """Cloud STT backend powered by Google AI Studio (Gemini Flash-Lite)."""
 
     name: str = "gemini"
 
@@ -211,9 +140,7 @@ class GeminiAudioBackend:
         vocab_prompt: str = "",
         sample_rate: int = SAMPLE_RATE,
     ) -> TranscriptResult:
-        """
-        Transcribe `audio` verbatim in English using Gemini `generateContent` (Task 1.2).
-        """
+        """Transcribe `audio` verbatim in English using Gemini `generateContent`."""
         if isinstance(audio, bytes):
             audio_bytes = audio
             audio_seconds = 0.0
@@ -267,83 +194,6 @@ class GeminiAudioBackend:
             model=self.model,
             ms=elapsed_ms,
             audio_seconds=audio_seconds,
-            input_tokens=in_tok,
-            output_tokens=out_tok,
-            headers=resp_headers,
-        )
-
-    def transcribe_and_refine(
-        self,
-        audio: np.ndarray | bytes,
-        mode: ModeName,
-        vocab_terms: list[str] | None = None,
-        sample_rate: int = SAMPLE_RATE,
-        sentence_punctuation: str = "auto",
-    ) -> SingleCallResult:
-        """
-        Task 3.3 — Single-call Gemini audio mode (`stt.single_call: true`).
-        Sends the FLAC audio directly to Gemini with the selected mode's static system prompt
-        and a mode-appropriate JSON response schema `{transcript, output}`.
-        """
-        if isinstance(audio, bytes):
-            audio_bytes = audio
-        else:
-            arr = np.asarray(audio, dtype=np.float32).reshape(-1)
-            audio_bytes = encode_flac(arr, sample_rate=sample_rate)
-
-        _, mime_type = detect_audio_format(audio_bytes)
-        b64_audio = base64.b64encode(audio_bytes).decode("ascii")
-        sys_prompt = build_system_prompt(mode, "transcript")
-        vocab_line = f"\n<vocabulary>{', '.join(vocab_terms[:30])}</vocabulary>" if vocab_terms else ""
-        user_instruction = _single_call_mode_instruction(mode, sentence_punctuation) + vocab_line
-
-        gen_config: dict[str, Any] = {
-            "temperature": 0.0,
-            "topP": 1.0,
-            "maxOutputTokens": 1280,
-            "responseMimeType": "application/json",
-            "responseSchema": _single_call_response_schema(mode),
-        }
-        if "2.5" in self.model:
-            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
-
-        payload: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": sys_prompt}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"inlineData": {"mimeType": mime_type, "data": b64_audio}},
-                        {"text": user_instruction},
-                    ],
-                }
-            ],
-            "generationConfig": gen_config,
-        }
-
-        body, resp_headers, elapsed_ms = self._post_generate_content(
-            payload,
-            timeout_s=max(self.timeout_s, 5.0),
-        )
-        raw_text = self._extract_candidate_text(body)
-        parsed = extract_json_object(raw_text)
-        transcript = str(parsed.get("transcript", "")).strip()
-        output_val = parsed.get("output", "")
-        if isinstance(output_val, (dict, list)):
-            output_str = json.dumps(output_val, indent=2, ensure_ascii=False)
-        else:
-            output_str = str(output_val).strip()
-
-        usage = body.get("usageMetadata") or {}
-        in_tok = int(usage.get("promptTokenCount") or 120)
-        out_tok = int(usage.get("candidatesTokenCount") or 60)
-
-        return SingleCallResult(
-            transcript=transcript,
-            output=output_str,
-            backend="gemini",
-            model=self.model,
-            ms=elapsed_ms,
             input_tokens=in_tok,
             output_tokens=out_tok,
             headers=resp_headers,

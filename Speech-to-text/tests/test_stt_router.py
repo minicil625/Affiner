@@ -14,7 +14,13 @@ import pytest
 from promptcore.llm.rate_limiter import RateLimiter
 from promptcore.rules.pipeline import RulePipeline
 from voiceprompt.audio_recorder import AudioRecorder
-from voiceprompt.config import AppSettings, HotkeysConfig, RecordingConfig, save_config_field
+from voiceprompt.config import (
+    AppSettings,
+    HotkeysConfig,
+    RecordingConfig,
+    load_app_settings,
+    save_state_field,
+)
 from voiceprompt.hotkeys import VoiceHotkeyManager
 from voiceprompt.stt.base import (
     SegmentInfo,
@@ -146,9 +152,9 @@ def test_compute_stt_signals_flags_low_confidence_and_misheard_terms() -> None:
     assert sig2.low_confidence_words == 1
 
 
-def test_stt_router_429_cooldown_and_failover(tmp_path: Path) -> None:
+def test_stt_router_429_cooldown_and_failover() -> None:
     settings = AppSettings()
-    limiter = RateLimiter(usage_file=tmp_path / "usage.json")
+    limiter = RateLimiter()
     b_groq = _FakeSTTBackend(
         "groq",
         STTRateLimitError("429 rate limit", backend="groq", retry_after_s=45.0),
@@ -180,10 +186,10 @@ def test_stt_router_429_cooldown_and_failover(tmp_path: Path) -> None:
     assert b_gemini.calls == 2
 
 
-def test_stt_router_privacy_gate_forces_local_and_never_uploads(tmp_path: Path) -> None:
+def test_stt_router_privacy_gate_forces_local_and_never_uploads() -> None:
     settings = AppSettings()
     settings.stt.allow_cloud_audio = False
-    limiter = RateLimiter(usage_file=tmp_path / "usage.json")
+    limiter = RateLimiter()
 
     b_groq = _FakeSTTBackend("groq", TranscriptResult(text="cloud transcript", backend="groq"))
     b_local = _FakeSTTBackend("local_light", TranscriptResult(text="local transcript", backend="local_light"))
@@ -235,7 +241,7 @@ def test_transcript_rule_pipeline_cases() -> None:
     assert "kubectl" in hints
 
 
-def test_ptt_cancel_on_extra_key_and_save_config_preserves_comments(tmp_path: Path) -> None:
+def test_ptt_cancel_on_extra_key_and_save_state_leaves_config_untouched(tmp_path: Path) -> None:
     events = []
     mgr = VoiceHotkeyManager(HotkeysConfig(), on_trigger=events.append)
     # Press Ctrl+Win, then immediately press 'd' (Ctrl+Win+D virtual desktop switch) before 120ms expires
@@ -244,17 +250,16 @@ def test_ptt_cancel_on_extra_key_and_save_config_preserves_comments(tmp_path: Pa
     mgr.handle_ptt_combo_state(combo_active=False, extra_key_pressed=False)
     assert events == []
 
-    # Verify save_config_field preserves YAML comments
+    # Verify save_state_field persists toggle to state.json without modifying config.yaml
+    original_yaml = "# Top comment\nstt:\n  # Keep this comment\n  profile: stt_cloud\n  allow_cloud_audio: true\n"
     cfg_file = tmp_path / "config.yaml"
-    cfg_file.write_text(
-        "# Top comment\nstt:\n  # Keep this comment\n  profile: stt_cloud\n  allow_cloud_audio: true\n",
-        encoding="utf-8",
-    )
-    assert save_config_field(cfg_file, "stt", "allow_cloud_audio", False) is True
-    updated = cfg_file.read_text(encoding="utf-8")
-    assert "# Top comment" in updated
-    assert "# Keep this comment" in updated
-    assert "allow_cloud_audio: false" in updated
+    state_file = tmp_path / "state.json"
+    cfg_file.write_text(original_yaml, encoding="utf-8")
+    assert save_state_field(state_file, "stt", "allow_cloud_audio", False) is True
+    assert cfg_file.read_text(encoding="utf-8") == original_yaml
+    loaded = load_app_settings(cfg_file, state_path=state_file)
+    assert loaded.stt.allow_cloud_audio is False
+    assert loaded.stt.profile == "stt_cloud"
 
     prompt_str = build_vocab_prompt(["FastAPI", "PostgreSQL", "kubectl"], context_tail="previous sentence words")
     assert "previous sentence words" in prompt_str
@@ -292,6 +297,7 @@ def test_voiceprompt_main_import_and_groq_whisper_multipart_touch(monkeypatch: p
         transport=httpx.MockTransport(_mock_handler),
     )
     conn_mgr._clients["groq"] = mock_client
+    conn_mgr._client_urls["groq"] = "https://api.groq.com/openai/v1"
     monkeypatch.setattr(groq_mod, "get_secret", lambda p: "gsk_test_key_123456" if p == "groq" else None)
 
     try:
@@ -304,7 +310,7 @@ def test_voiceprompt_main_import_and_groq_whisper_multipart_touch(monkeypatch: p
         conn_mgr.close_all()
 
 
-def test_local_profile_blocks_cloud_and_groq_stt_does_not_clobber_llm_quota(tmp_path: Path) -> None:
+def test_local_profile_blocks_cloud_and_tracks_groq_stt_separately() -> None:
     # 1. Local profile must never silently upload audio to cloud even if allow_cloud_audio=True
     local_settings = AppSettings()
     local_settings.stt.profile = "stt_local_light"
@@ -313,19 +319,16 @@ def test_local_profile_blocks_cloud_and_groq_stt_does_not_clobber_llm_quota(tmp_
     b_local_down = _FakeSTTBackend("local_light", TranscriptResult(text=""), is_healthy=False)
     router_local = STTRouter(
         settings=local_settings,
-        rate_limiter=RateLimiter(usage_file=tmp_path / "usage_local.json"),
+        rate_limiter=RateLimiter(),
         backends={"groq": b_groq, "local_light": b_local_down},
     )
     with pytest.raises(STTUnavailableError, match="Local STT required"):
         router_local.transcribe(np.ones(8000, dtype=np.float32))
     assert b_groq.calls == 0
 
-    # 2. Groq Whisper low remaining-requests header must not lock out Groq LLM (14,400 RPD bucket)
+    # 2. Groq Whisper usage is tracked under "groq_stt" separately from "groq" LLM
     cloud_settings = AppSettings()
-    limiter = RateLimiter(
-        limits_by_provider={name: p.limits for name, p in cloud_settings.providers.items()},
-        usage_file=tmp_path / "usage_cloud.json",
-    )
+    limiter = RateLimiter()
     b_groq_hdrs = _FakeSTTBackend(
         "groq",
         TranscriptResult(
@@ -342,11 +345,14 @@ def test_local_profile_blocks_cloud_and_groq_stt_does_not_clobber_llm_quota(tmp_
     )
     res = router_cloud.transcribe(np.ones(8000, dtype=np.float32))
     assert res.text == "Hello world"
-    # Groq LLM still has full capacity because Whisper headers did not pollute the "groq" LLM bucket
-    assert limiter.has_capacity("groq", estimated_tokens=250) is True
+    summary = limiter.get_daily_summary()
+    assert summary["groq_stt"]["requests"] == 1
+    assert "groq" not in summary
 
 
 def test_gemini_audio_uses_header_auth_and_detects_wav_mime(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
     import httpx
 
     import voiceprompt.stt.gemini_audio as gem_mod
@@ -361,8 +367,6 @@ def test_gemini_audio_uses_header_auth_and_detects_wav_mime(monkeypatch: pytest.
             200,
             json={"candidates": [{"content": {"parts": [{"text": "Open config.yaml"}]}}]},
         )
-
-    import json
 
     monkeypatch.setattr(gem_mod, "get_secret", lambda p: "AIzaSecretTestKey1234567890" if p == "gemini" else None)
     client = httpx.Client(
@@ -535,53 +539,6 @@ def test_incremental_stt_failed_chunk_is_retried_in_order(
     orch.stop()
 
 
-def test_single_call_gemini_mode3_accepts_windows_paths_and_quotes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import json
-
-    import voiceprompt.main as vp_main
-    from voiceprompt.stt.base import SingleCallResult
-    from voiceprompt.stt.gemini_audio import GeminiAudioBackend
-
-    orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
-    gem = orch.stt_router.backends["gemini"]
-    assert isinstance(gem, GeminiAudioBackend)
-
-    monkeypatch.setattr(orch.stt_router, "is_provider_available", lambda name: name == "gemini")
-    monkeypatch.setattr(orch.engine.router.rate_limiter, "has_capacity", lambda *a, **k: True)
-    monkeypatch.setattr(orch.engine.router.rate_limiter, "record_usage", lambda *a, **k: None)
-    monkeypatch.setattr(
-        gem,
-        "transcribe_and_refine",
-        lambda *a, **k: SingleCallResult(
-            transcript=r'Inspect C:\Users\Ben\app.py and check "status" field',
-            output=json.dumps(
-                {
-                    "goal": r'Inspect C:\Users\Ben\app.py and verify the "status" field.',
-                    "context": {"path": r"C:\Users\Ben\app.py"},
-                    "requirements": [r'Check "status" in C:\Users\Ben\app.py'],
-                    "constraints": {},
-                    "steps": ["Open file", "Inspect field"],
-                    "expected_output": "Verification summary",
-                }
-            ),
-            backend="gemini",
-            model="gemini-2.5-flash-lite",
-            ms=80.0,
-        ),
-    )
-
-    clip = np.ones(SAMPLE_RATE, dtype=np.float32) * 0.2
-    pair = orch._try_single_call_gemini(clip, "structured_json")
-    assert pair is not None
-    _tr, proc_res = pair
-    assert proc_res.path == "llm"
-    assert r"C:\\Users\\Ben\\app.py" in proc_res.output
-    orch.stop()
-
-
 def test_audio_recorder_require_stream_and_ptt_mask_key_on_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -607,76 +564,6 @@ def test_audio_recorder_require_stream_and_ptt_mask_key_on_start(
     mgr.handle_ptt_combo_state(combo_active=False, extra_key_pressed=False)
     assert mask_calls == ["mask"]
     assert [e.action for e in events] == ["ptt_start", "ptt_stop"]
-
-
-def test_stt_router_registers_dedicated_groq_stt_limits(tmp_path: Path) -> None:
-    from voiceprompt.stt.router import GROQ_STT_LIMITS
-
-    settings = AppSettings()
-    limiter = RateLimiter(
-        limits_by_provider={name: p.limits for name, p in settings.providers.items()},
-        usage_file=tmp_path / "usage.json",
-    )
-    router = STTRouter(settings=settings, rate_limiter=limiter, backends={})
-    assert router.rate_limiter.limits["groq_stt"] == GROQ_STT_LIMITS
-    assert router.rate_limiter.limits["groq_stt"].rpm == 20
-    assert router.rate_limiter.limits["groq_stt"].rpd == 2000
-
-    new_settings = AppSettings()
-    new_settings.routing.quota_safety_margin = 0.15
-    router.update_settings(new_settings)
-    assert router.rate_limiter.safety_margin == 0.15
-    assert router.rate_limiter.limits["groq_stt"] == GROQ_STT_LIMITS
-
-
-def test_gemini_audio_transcribe_and_refine_http_json_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import json
-
-    import httpx
-
-    import voiceprompt.stt.gemini_audio as gem_mod
-
-    captured: dict[str, object] = {}
-
-    def _mock_gemini(request: httpx.Request) -> httpx.Response:
-        captured["url"] = str(request.url)
-        captured["api_key_header"] = request.headers.get("x-goog-api-key")
-        captured["body"] = json.loads(request.content.decode("utf-8"))
-        response_payload = json.dumps(
-            {
-                "transcript": "um fix app dot py with fastapi",
-                "output": "Fix app.py with FastAPI.",
-            }
-        )
-        return httpx.Response(
-            200,
-            json={"candidates": [{"content": {"parts": [{"text": response_payload}]}}]},
-        )
-
-    monkeypatch.setattr(gem_mod, "get_secret", lambda p: "AIzaSingleCallTestKey987654" if p == "gemini" else None)
-    client = httpx.Client(
-        base_url=gem_mod.GEMINI_API_BASE,
-        transport=httpx.MockTransport(_mock_gemini),
-    )
-    backend = gem_mod.GeminiAudioBackend(http_client=client)
-    try:
-        res = backend.transcribe_and_refine(
-            b"fLaC\x00\x00\x00\x22",
-            mode="clean_only",
-            vocab_terms=["FastAPI", "PostgreSQL"],
-        )
-        assert res.transcript == "um fix app dot py with fastapi"
-        assert res.output == "Fix app.py with FastAPI."
-        assert res.backend == "gemini"
-        assert "key=" not in str(captured["url"])
-        assert captured["api_key_header"] == "AIzaSingleCallTestKey987654"
-        body = captured["body"]
-        assert isinstance(body, dict)
-        assert body["generationConfig"]["responseMimeType"] == "application/json"  # type: ignore[index]
-        inline_data = body["contents"][0]["parts"][0]["inlineData"]  # type: ignore[index]
-        assert inline_data["mimeType"] == "audio/flac"
-    finally:
-        backend.close()
 
 
 def test_orchestrator_utterance_job_isolation_across_back_to_back_sessions(

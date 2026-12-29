@@ -1,5 +1,5 @@
 """
-Shared persistent `httpx.Client(http2=True)` per provider and connection warm-up (§4.7).
+Shared persistent `httpx.Client(http2=True)` per provider and connection warm-up.
 Reuses TLS sessions across triggers to save 100-300 ms per call.
 """
 
@@ -19,18 +19,28 @@ from promptcore.secrets import get as get_secret
 
 logger = logging.getLogger(__name__)
 
-IDLE_REWARM_SECONDS: Final[float] = 240.0  # 4 minutes (§4.7)
+IDLE_REWARM_SECONDS: Final[float] = 240.0
 PREWARM_FAILURE_BACKOFF_SECONDS: Final[float] = 30.0
 
 
 class ConnectionManager:
     """
-    Manages one persistent HTTP/2 client per provider and tracks last-activity
-    timestamps so connections idle > 4 minutes are re-warmed on trigger press.
+    Manages one persistent HTTP/2 client per provider and supports optional
+    per-provider `base_url` overrides (used by the `custom` OpenAI-compatible preset).
     """
 
-    def __init__(self, key_getter: Callable[[str], str | None] | None = None) -> None:
+    def __init__(
+        self,
+        key_getter: Callable[[str], str | None] | None = None,
+        base_urls: dict[str, str] | None = None,
+    ) -> None:
         self._clients: dict[str, httpx.Client] = {}
+        self._client_urls: dict[str, str] = {}
+        self._base_urls: dict[str, str] = {
+            k.strip().lower(): v.strip().rstrip("/")
+            for k, v in (base_urls or {}).items()
+            if v and v.strip()
+        }
         self._last_used: dict[str, float] = {}
         self._healthy: dict[str, bool] = {}
         self._in_flight_prewarm: set[str] = set()
@@ -38,18 +48,47 @@ class ConnectionManager:
         self._lock = threading.Lock()
         self._key_getter = key_getter or get_secret
 
+    def set_base_urls(self, base_urls: dict[str, str]) -> None:
+        """Update per-provider base URL overrides, closing clients whose URL changed."""
+        normalized = {
+            k.strip().lower(): v.strip().rstrip("/")
+            for k, v in base_urls.items()
+            if v and v.strip()
+        }
+        with self._lock:
+            self._base_urls = normalized
+            for prov, cur_url in list(self._client_urls.items()):
+                preset = PRESETS.get(prov)
+                desired = normalized.get(prov) or (preset.base_url if preset else "")
+                if desired != cur_url:
+                    old = self._clients.pop(prov, None)
+                    self._client_urls.pop(prov, None)
+                    if old is not None:
+                        with contextlib.suppress(Exception):
+                            old.close()
+
+    def _resolve_base_url(self, norm: str) -> str:
+        override = self._base_urls.get(norm)
+        if override:
+            return override
+        return get_preset(norm).base_url
+
     def get_client(self, provider: str) -> httpx.Client:
-        """Return or create the persistent HTTP/2 client for `provider` (without caching Authorization headers)."""
+        """Return or create the persistent HTTP/2 client for `provider`."""
         norm = provider.strip().lower()
         with self._lock:
-            client = self._clients.get(norm)
-            if client is not None and not client.is_closed:
-                return client
-
             preset = get_preset(norm)
-            # Do not set client-level Content-Type or Authorization headers here:
-            # httpx sets Content-Type per call, and backends pass fresh per-request Authorization
-            # so API key rotations take effect immediately without rebuilding clients.
+            base_url = self._resolve_base_url(norm)
+            if not base_url:
+                raise ValueError(f"No base_url configured for provider '{norm}'")
+
+            client = self._clients.get(norm)
+            if client is not None and not client.is_closed and self._client_urls.get(norm) == base_url:
+                return client
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    client.close()
+
             headers = {
                 "Accept": "application/json",
                 **preset.extra_headers,
@@ -57,21 +96,21 @@ class ConnectionManager:
 
             try:
                 client = httpx.Client(
-                    base_url=preset.base_url,
+                    base_url=base_url,
                     headers=headers,
                     http2=True,
                     timeout=httpx.Timeout(connect=2.0, read=5.0, write=2.0, pool=2.0),
                     limits=httpx.Limits(max_keepalive_connections=4, max_connections=8, keepalive_expiry=300.0),
                 )
             except ImportError:
-                # Fallback if h2 is somehow unavailable in a minimal test environment
                 client = httpx.Client(
-                    base_url=preset.base_url,
+                    base_url=base_url,
                     headers=headers,
                     timeout=httpx.Timeout(connect=2.0, read=5.0, write=2.0, pool=2.0),
                 )
 
             self._clients[norm] = client
+            self._client_urls[norm] = base_url
             return client
 
     def touch(self, provider: str) -> None:
@@ -92,19 +131,19 @@ class ConnectionManager:
         return (time.monotonic() - last) > threshold_s
 
     def warmup_provider(self, provider: str, timeout_s: float = 2.0) -> bool:
-        """
-        Send a lightweight `GET /models` (costs 0 tokens) to establish TLS + HTTP/2 stream.
-        """
+        """Send a lightweight `GET /models` (costs 0 tokens) to establish TLS + HTTP/2 stream."""
         norm = provider.strip().lower()
-        if norm not in PRESETS:
+        preset = PRESETS.get(norm)
+        if preset is None:
             return False
         api_key = self._key_getter(norm)
-        if not api_key:
+        if preset.requires_api_key and not api_key:
             return False
 
         try:
             client = self.get_client(norm)
-            resp = client.get("/models", headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout_s)
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            resp = client.get("/models", headers=headers, timeout=timeout_s)
             ok = bool(resp.status_code < 400)
             now = time.monotonic()
             with self._lock:
@@ -123,11 +162,7 @@ class ConnectionManager:
             return False
 
     def prewarm_if_idle(self, provider: str, background: bool = True) -> None:
-        """
-        Called on hotkey/push-to-talk press (§4.7): warms the primary provider
-        if its connection hasn't been used in > 4 minutes, deduplicating in-flight
-        attempts and backing off for 30 s after warmup failures.
-        """
+        """Warm the primary provider if idle > 4 minutes, deduplicating in-flight attempts."""
         norm = provider.strip().lower()
         if not self.is_idle(norm):
             return
@@ -148,12 +183,11 @@ class ConnectionManager:
                     self._in_flight_prewarm.discard(norm)
 
         if background:
-            t = threading.Thread(
+            threading.Thread(
                 target=_run_warmup,
                 daemon=True,
                 name=f"prewarm-{norm}",
-            )
-            t.start()
+            ).start()
         else:
             _run_warmup()
 
@@ -167,3 +201,4 @@ class ConnectionManager:
                 with contextlib.suppress(Exception):
                     client.close()
             self._clients.clear()
+            self._client_urls.clear()

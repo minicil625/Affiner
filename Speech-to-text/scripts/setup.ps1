@@ -83,12 +83,9 @@ Write-Host "      Keys are stored in Windows Credential Manager and shared with 
 Write-Host "      Press ENTER to keep an existing key or skip a provider.`n" -ForegroundColor Gray
 
 $Providers = @(
-    @{ Id = "groq";          Name = "Groq (Whisper Turbo STT + Fast/Quality LLM)"; Url = "https://console.groq.com/keys" },
-    @{ Id = "gemini";        Name = "Google AI Studio (Backup STT + Mode 3 JSON)"; Url = "https://aistudio.google.com/apikey" },
-    @{ Id = "cerebras";      Name = "Cerebras (Fast LLM Fallback)";                Url = "https://cloud.cerebras.ai/" },
-    @{ Id = "openrouter";    Name = "OpenRouter (:free LLM models)";               Url = "https://openrouter.ai/keys" },
-    @{ Id = "github_models"; Name = "GitHub Models (Optional)";                    Url = "https://github.com/settings/tokens" },
-    @{ Id = "mistral";       Name = "Mistral Experiment (Optional)";               Url = "https://console.mistral.ai/api-keys/" }
+    @{ Id = "groq";       Name = "Groq (Recommended — Free Whisper STT + LLM)"; Url = "https://console.groq.com/keys" },
+    @{ Id = "gemini";     Name = "Google AI Studio (Optional Backup STT + LLM)"; Url = "https://aistudio.google.com/apikey" },
+    @{ Id = "openrouter"; Name = "OpenRouter (Optional :free LLM Backup)";      Url = "https://openrouter.ai/keys" }
 )
 
 foreach ($p in $Providers) {

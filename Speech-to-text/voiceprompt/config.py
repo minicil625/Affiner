@@ -14,9 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from promptcore.config import CoreSettings, get_appdata_dir
-from promptcore.desktop.config_io import ConfigWatcher as _SharedConfigWatcher
-from promptcore.desktop.config_io import format_yaml_scalar as _format_yaml_scalar
+from promptcore.config import CoreSettings
 from promptcore.desktop.config_io import (
     get_app_appdata_dir,
     is_app_excluded,
@@ -24,12 +22,11 @@ from promptcore.desktop.config_io import (
     resolve_user_config_dir,
 )
 from promptcore.desktop.config_io import get_bundled_resource_dir as _get_bundled_resource_dir
-from promptcore.desktop.config_io import save_config_field as _shared_save_config_field
+from promptcore.desktop.config_io import save_state_field as _shared_save_state_field
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_USER_FILES = ("config.yaml", "vocabulary.txt")
-_WATCHED_FILENAMES = {"config.yaml", "vocabulary.txt", "providers.yaml"}
 
 STTProfileName = Literal["stt_cloud", "stt_cloud_only", "stt_local_light", "stt_local_accurate"]
 LocalWhisperModelName = Literal["base.en", "small.en"]
@@ -67,7 +64,6 @@ class STTConfig(BaseModel):
     incremental: bool = True
     incremental_min_speech_s: float = Field(default=15.0, ge=5.0, le=60.0)
     incremental_min_pause_ms: int = Field(default=500, ge=200, le=2500)
-    single_call: bool = False
     low_confidence_logprob: float = Field(default=-0.7, ge=-3.0, le=0.0)
 
     def resolved_chain(self) -> list[str]:
@@ -159,7 +155,7 @@ def _fail_closed_settings(settings: AppSettings) -> None:
 
 def load_app_settings(
     config_path: Path | str | None = None,
-    providers_override_path: Path | str | None = None,
+    state_path: Path | str | None = None,
     on_error: Callable[[str], None] | None = None,
     *,
     fallback: AppSettings | None = None,
@@ -167,56 +163,35 @@ def load_app_settings(
     """
     Load `AppSettings` by merging:
       1. Built-in defaults
-      2. `%APPDATA%\\PromptCore\\providers.yaml`
-      3. User `config.yaml`
-    On YAML/validation error: keeps `fallback` if provided (hot-reload), or fails closed
+      2. Read-only user `config.yaml`
+      3. Persisted tray/wizard UI toggles in `state.json`
+    On YAML/validation error: keeps `fallback` if provided (manual reload), or fails closed
     with both cloud audio and cloud text disabled on cold startup.
     """
     cfg_file = Path(config_path) if config_path else (get_user_config_dir() / "config.yaml")
     return load_merged_settings(
         AppSettings,
         cfg_file,
-        providers_override_path=providers_override_path,
+        state_path=state_path,
         on_error=on_error,
         fallback=fallback,
         fail_closed=_fail_closed_settings,
     )
 
 
-def save_config_field(
-    config_path: Path | str | None,
+def save_state_field(
+    state_path: Path | str | None,
     section: str,
     key: str,
     value: Any,
 ) -> bool:
-    """Atomically update a single `section.key` in `config.yaml` preserving comments."""
-    cfg_file = Path(config_path) if config_path else (get_user_config_dir() / "config.yaml")
-    return _shared_save_config_field(cfg_file, section, key, value)
-
-
-class ConfigWatcher(_SharedConfigWatcher):
-    """
-    Background `watchdog` observer that hot-reloads `config.yaml`, `vocabulary.txt`,
-    and `%APPDATA%\\PromptCore\\providers.yaml` without restarting (Task 5.1).
-    """
-
-    def __init__(
-        self,
-        project_dir: Path | None = None,
-        appdata_dir: Path | None = None,
-        on_file_changed: Callable[[Path], None] | None = None,
-    ) -> None:
-        super().__init__(
-            project_dir=project_dir or get_user_config_dir(),
-            watched_filenames=_WATCHED_FILENAMES,
-            appdata_dir=appdata_dir or get_appdata_dir(),
-            on_file_changed=on_file_changed,
-        )
+    """Atomically persist a single UI toggle (`section.key = value`) to `state.json`."""
+    st_file = Path(state_path) if state_path else (get_user_config_dir() / "state.json")
+    return _shared_save_state_field(st_file, section, key, value)
 
 
 __all__ = [
     "AppSettings",
-    "ConfigWatcher",
     "HotkeysConfig",
     "LocalDeviceName",
     "LocalWhisperModelName",
@@ -225,11 +200,10 @@ __all__ = [
     "STTConfig",
     "STTProfileName",
     "UIConfig",
-    "_format_yaml_scalar",
     "get_bundled_resource_dir",
     "get_project_root",
     "get_user_config_dir",
     "get_voiceprompt_appdata_dir",
     "load_app_settings",
-    "save_config_field",
+    "save_state_field",
 ]

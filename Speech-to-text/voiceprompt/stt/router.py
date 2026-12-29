@@ -13,7 +13,6 @@ from collections.abc import Callable
 
 import numpy as np
 
-from promptcore.config import ProviderLimits
 from promptcore.llm.net import ConnectionManager
 from promptcore.llm.rate_limiter import RateLimiter
 from voiceprompt.config import AppSettings
@@ -35,15 +34,13 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_5XX_COOLDOWN_S: float = 30.0
 DEFAULT_429_COOLDOWN_S: float = 60.0
-# Groq Whisper free-tier limits (separate from Groq LLM's 30 RPM / 14,400 RPD bucket)
-GROQ_STT_LIMITS: ProviderLimits = ProviderLimits(rpm=20, rpd=2000, tpm=60000, tpd=500000)
 
 
 class STTRouter:
     """
     Routes audio transcription requests across configured STT backends (`groq`, `gemini`, `local_light`),
     enforcing the audio privacy gate (`stt.allow_cloud_audio` and `privacy.excluded_apps`),
-    cooldowns on 429/5xx, and shared quota tracking in `%APPDATA%\\PromptCore\\usage.json`.
+    reactive cooldowns on 429/5xx, and in-memory daily telemetry counts.
     """
 
     def __init__(
@@ -56,16 +53,7 @@ class STTRouter:
     ) -> None:
         self.settings = settings
         self.conn_manager = conn_manager or ConnectionManager()
-        limits_map = {name: p.limits for name, p in settings.providers.items()}
-        limits_map.setdefault("groq_stt", GROQ_STT_LIMITS)
-        if rate_limiter is not None:
-            self.rate_limiter = rate_limiter
-            self.rate_limiter.update_limits({"groq_stt": GROQ_STT_LIMITS})
-        else:
-            self.rate_limiter = RateLimiter(
-                limits_by_provider=limits_map,
-                safety_margin=settings.routing.quota_safety_margin,
-            )
+        self.rate_limiter = rate_limiter or RateLimiter()
         self.on_notice = on_notice
 
         if backends is not None:
@@ -91,7 +79,7 @@ class STTRouter:
         self._lock = threading.Lock()
 
     def reset_state(self) -> None:
-        """Clear disabled auth flags and cooldowns when API keys or configs are hot-reloaded."""
+        """Clear disabled auth flags and cooldowns when API keys or configs are reloaded."""
         with self._lock:
             self._disabled_auth.clear()
             self._cooldown_until.clear()
@@ -99,12 +87,6 @@ class STTRouter:
     def update_settings(self, new_settings: AppSettings) -> None:
         self.settings = new_settings
         self.reset_state()
-        limits_map = {name: p.limits for name, p in new_settings.providers.items()}
-        limits_map.setdefault("groq_stt", GROQ_STT_LIMITS)
-        self.rate_limiter.update_limits(
-            limits_map,
-            safety_margin=new_settings.routing.quota_safety_margin,
-        )
         groq_b = self.backends.get("groq")
         if isinstance(groq_b, GroqWhisperBackend):
             groq_b.model = new_settings.stt.groq_model
@@ -208,9 +190,6 @@ class STTRouter:
                 if norm == "gemini" and self.settings.privacy.exclude_training_providers:
                     continue
                 if not backend.healthy():
-                    continue
-                quota_key = "groq_stt" if norm == "groq" else norm
-                if not self.rate_limiter.has_capacity(quota_key, estimated_tokens=50):
                     continue
                 candidates.append(norm)
             elif norm == "local_light" and backend.healthy():

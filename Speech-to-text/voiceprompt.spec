@@ -43,7 +43,6 @@ hiddenimports = (
         "h2",
         "httpcore",
         "onnxruntime",
-        "watchdog.observers.read_directory_changes",
     ]
 )
 

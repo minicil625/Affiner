@@ -4,7 +4,6 @@ Speech-to-text backends, hallucination guards, confidence signal extraction, and
 
 from voiceprompt.stt.base import (
     SegmentInfo,
-    SingleCallResult,
     STTAuthError,
     STTBackend,
     STTError,
@@ -28,7 +27,6 @@ __all__ = [
     "STTTimeoutError",
     "STTUnavailableError",
     "SegmentInfo",
-    "SingleCallResult",
     "TranscriptResult",
     "WordConfidence",
     "apply_stt_guards",

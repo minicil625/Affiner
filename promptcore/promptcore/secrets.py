@@ -24,20 +24,16 @@ _ERROR_CACHE_TTL_S: Final[float] = 5.0
 
 KNOWN_PROVIDERS: Final[tuple[str, ...]] = (
     "groq",
-    "cerebras",
     "gemini",
     "openrouter",
-    "github_models",
-    "mistral",
+    "custom",
 )
 
 ENV_VAR_MAP: Final[dict[str, str]] = {
     "groq": "GROQ_API_KEY",
-    "cerebras": "CEREBRAS_API_KEY",
     "gemini": "GEMINI_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
-    "github_models": "GITHUB_MODELS_TOKEN",
-    "mistral": "MISTRAL_API_KEY",
+    "custom": "CUSTOM_LLM_API_KEY",
 }
 
 _CACHE_LOCK = threading.Lock()

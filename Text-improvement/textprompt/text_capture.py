@@ -10,6 +10,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+from promptcore.desktop.win32_keys import release_modifiers, send_shortcut
 from promptcore.desktop.win32_process import (
     _SKIP_RAW_FORMATS,
     CF_UNICODETEXT,
@@ -27,7 +28,6 @@ from promptcore.desktop.win32_process import is_process_elevated as _is_process_
 from promptcore.desktop.win32_process import open_clipboard_with_retry as _open_clipboard_with_retry
 from promptcore.desktop.win32_process import query_process_name_win32 as _query_process_name_win32
 from textprompt.config import AppSettings
-from textprompt.keys import release_modifiers, send_shortcut
 
 logger = logging.getLogger(__name__)
 

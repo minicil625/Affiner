@@ -103,7 +103,6 @@ class TrayApp(BaseTrayApp[TrayState]):
         log_path: Path,
         ui_runner: Callable[[Callable[[Any], None]], bool] | None = None,
         on_vocab_added: Callable[[str], None] | None = None,
-        before_vocab_write: Callable[[], None] | None = None,
         get_idle_state: Callable[[], TrayState] | None = None,
         get_hotkeys: Callable[[], dict[str, str]] | None = None,
     ) -> None:
@@ -123,7 +122,6 @@ class TrayApp(BaseTrayApp[TrayState]):
         self.vocab_path = vocab_path
         self.log_path = log_path
         self.on_vocab_added = on_vocab_added or (lambda _: self.on_reload())
-        self.before_vocab_write = before_vocab_write
         self.get_hotkeys = get_hotkeys
 
         idle_fn = get_idle_state or (
@@ -131,7 +129,7 @@ class TrayApp(BaseTrayApp[TrayState]):
         )
         super().__init__(
             icon_name="TextPromptAI",
-            icon_title="TextPrompt AI (Cloud Free-Tier Edition)",
+            icon_title="TextPrompt AI",
             get_idle_state=idle_fn,
             ui_runner=ui_runner,
         )
@@ -195,7 +193,7 @@ class TrayApp(BaseTrayApp[TrayState]):
             ),
             Menu.SEPARATOR,
             MenuItem("Last Provider & Latency", Menu(_telemetry_items)),
-            MenuItem("Today's Shared Free Quota", Menu(_usage_items)),
+            MenuItem("Today's Usage", Menu(_usage_items)),
             MenuItem(
                 "Privacy",
                 Menu(
@@ -225,7 +223,6 @@ class TrayApp(BaseTrayApp[TrayState]):
                         thread_name="textprompt-vocab-reload",
                     ),
                     ui_runner=self.ui_runner,
-                    before_write=self.before_vocab_write,
                 ),
             ),
             MenuItem(

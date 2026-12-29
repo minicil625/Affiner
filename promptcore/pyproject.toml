@@ -9,13 +9,11 @@ dependencies = [
     "pydantic>=2.7.0",
     "pyyaml>=6.0.1",
     "keyring>=25.2.0",
-    "filelock>=3.14.0",
     "rapidfuzz>=3.9.0",
 ]
 
 [project.optional-dependencies]
 desktop = [
-    "watchdog>=4.0.0",
     "pywin32>=306; sys_platform == 'win32'",
     "psutil>=5.9.0",
 ]

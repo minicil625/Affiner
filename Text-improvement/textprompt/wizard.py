@@ -30,10 +30,9 @@ logger = logging.getLogger(__name__)
 APP_REG_NAME: Final[str] = "TextPromptAI"
 
 PROVIDER_SIGNUP_URLS: Final[dict[str, tuple[str, str]]] = {
-    "groq": ("Groq (Primary Fast/Quality — Free)", "https://console.groq.com/keys"),
-    "cerebras": ("Cerebras (Fast Fallback — Free)", "https://cloud.cerebras.ai/"),
-    "gemini": ("Google AI Studio (No-Billing Project — Free)", "https://aistudio.google.com/apikey"),
-    "openrouter": ("OpenRouter (:free models — Free)", "https://openrouter.ai/keys"),
+    "groq": ("Groq (Recommended — Free Fast/Quality LLM)", "https://console.groq.com/keys"),
+    "gemini": ("Google AI Studio (Optional Free Backup)", "https://aistudio.google.com/apikey"),
+    "openrouter": ("OpenRouter (Optional :free Backup)", "https://openrouter.ai/keys"),
 }
 
 _WIZARD_LOCK = threading.Lock()

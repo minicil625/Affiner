@@ -12,7 +12,6 @@ Comprehensive regression tests covering P0/P1/P2 fixes across Speech-to-text (Vo
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -210,8 +209,7 @@ def test_incremental_vad_tracker_is_linear_and_matches_split() -> None:
     assert eval_calls <= (full_audio.size // FRAME_SAMPLES)
 
 
-def test_gemini_null_usage_metadata_and_single_call_guards(
-    tmp_path: Path,
+def test_gemini_null_usage_metadata_handled_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -221,9 +219,7 @@ def test_gemini_null_usage_metadata_and_single_call_guards(
                 "candidates": [
                     {
                         "content": {
-                            "parts": [
-                                {"text": json.dumps({"transcript": "fix bug", "output": "Fix the bug."})}
-                            ]
+                            "parts": [{"text": "fix bug"}]
                         }
                     }
                 ],
@@ -236,29 +232,12 @@ def test_gemini_null_usage_metadata_and_single_call_guards(
     monkeypatch.setattr("voiceprompt.stt.gemini_audio.get_secret", lambda _: "fake-gemini-key")
 
     try:
-        res = gem.transcribe_and_refine(np.ones(1600, dtype=np.float32) * 0.1, mode="clean_only")
-        assert res.transcript == "fix bug"
-        assert res.output == "Fix the bug."
-        assert res.input_tokens == 120
-        assert res.output_tokens == 60
+        res = gem.transcribe(np.ones(1600, dtype=np.float32) * 0.1)
+        assert res.text == "fix bug"
+        assert res.input_tokens > 0
+        assert res.output_tokens > 0
     finally:
         gem.close()
-
-    import voiceprompt.main as vp_main
-
-    orch = vp_main.VoicePromptOrchestrator(project_dir=tmp_path)
-    try:
-        clip = np.ones(SAMPLE_RATE, dtype=np.float32) * 0.2
-        # Removing gemini from stt.chain disables single-call Gemini
-        orch.settings.stt.chain = ["groq", "local_light"]
-        assert orch._try_single_call_gemini(clip, "clean_only") is None
-
-        # Custom Mode 3 schema skips single-call Gemini so 2-step pipeline handles it
-        orch.settings.stt.chain = ["groq", "gemini"]
-        orch.settings.schemas.structured_json = str(tmp_path / "custom.json")
-        assert orch._try_single_call_gemini(clip, "structured_json") is None
-    finally:
-        orch.stop()
 
 
 def test_stt_guards_filter_dropped_segment_word_confidences() -> None:
@@ -385,7 +364,7 @@ def test_voiceprompt_config_partial_provider_override_and_fail_closed(tmp_path: 
         "providers:\n  groq:\n    enabled: false\nstt:\n  allow_cloud_audio: false\nprivacy:\n  allow_cloud_text: false\n",
         encoding="utf-8",
     )
-    loaded = load_app_settings(cfg, providers_override_path=tmp_path / "missing_providers.yaml")
+    loaded = load_app_settings(cfg, state_path=tmp_path / "missing_state.json")
     assert loaded.providers["groq"].enabled is False
     assert loaded.providers["groq"].models.fast != ""
     assert loaded.stt.allow_cloud_audio is False
@@ -394,7 +373,7 @@ def test_voiceprompt_config_partial_provider_override_and_fail_closed(tmp_path: 
     # Cold-start invalid YAML fails CLOSED for both cloud audio and cloud text
     bad_cfg = tmp_path / "bad.yaml"
     bad_cfg.write_text("stt: [broken\n", encoding="utf-8")
-    cold_bad = load_app_settings(bad_cfg, providers_override_path=tmp_path / "missing_providers.yaml")
+    cold_bad = load_app_settings(bad_cfg, state_path=tmp_path / "missing_state.json")
     assert cold_bad.stt.allow_cloud_audio is False
     assert cold_bad.privacy.allow_cloud_text is False
 
@@ -620,123 +599,6 @@ def test_audio_recorder_peek_active_slice_and_incremental_vad_delta() -> None:
     rec.cancel()
 
 
-def test_voiceprompt_single_call_guards_and_stt_error_reporting(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import numpy as np
-
-    from promptcore.prompt_engine import PromptEngine
-    from voiceprompt.config import AppSettings
-    from voiceprompt.single_call import try_single_call_gemini
-    from voiceprompt.stt import STTRouter, STTUnavailableError
-    from voiceprompt.stt.gemini_audio import GeminiAudioBackend, SingleCallResult
-
-    settings = AppSettings()
-    settings.stt.profile = "stt_cloud"
-    settings.stt.single_call = True
-
-    class _FakeGemini(GeminiAudioBackend):
-        def __init__(self, result: SingleCallResult | Exception) -> None:
-            self._result = result
-
-        def healthy(self) -> bool:
-            return True
-
-        def transcribe_and_refine(self, *_args: object, **_kwargs: object) -> SingleCallResult:
-            if isinstance(self._result, Exception):
-                raise self._result
-            return self._result
-
-    engine = PromptEngine(settings=settings, input_type="transcript")
-    audio = np.ones(1600, dtype=np.float32) * 0.2
-    try:
-        # 1. Mode 2 answering prefix in `clean` must be rejected -> None
-        gem_bad_m2 = _FakeGemini(
-            SingleCallResult(
-                transcript="fix bug in app.py",
-                output='{"enhanced": "Sure, here is the enhanced prompt: Fix the bug in app.py."}',
-                model="gemini-2.5-flash-lite",
-                ms=120.0,
-            )
-        )
-        router_m2 = STTRouter(settings=settings, backends={"gemini": gem_bad_m2})
-        assert (
-            try_single_call_gemini(
-                trimmed_audio=audio,
-                mode="clean_plus_improved",
-                settings_snap=settings,
-                stt_router=router_m2,
-                engine=engine,
-                vocab_terms=[],
-            )
-            is None
-        )
-
-        # 2. Mode 3 answering prefix in `goal` must be rejected -> None
-        gem_bad_m3 = _FakeGemini(
-            SingleCallResult(
-                transcript="fix bug in app.py",
-                output='{"goal": "Certainly! Here is your JSON for app.py", "context": "", "constraints": [], "output_format": ""}',
-                model="gemini-2.5-flash-lite",
-                ms=120.0,
-            )
-        )
-        router_m3 = STTRouter(settings=settings, backends={"gemini": gem_bad_m3})
-        assert (
-            try_single_call_gemini(
-                trimmed_audio=audio,
-                mode="structured_json",
-                settings_snap=settings,
-                stt_router=router_m3,
-                engine=engine,
-                vocab_terms=[],
-            )
-            is None
-        )
-
-        # 3. Valid Mode 1 passes guard and preserves code span
-        gem_ok = _FakeGemini(
-            SingleCallResult(
-                transcript="open app.py please",
-                output="<output>Open app.py please.</output>",
-                model="gemini-2.5-flash-lite",
-                ms=100.0,
-            )
-        )
-        router_ok = STTRouter(settings=settings, backends={"gemini": gem_ok})
-        pair = try_single_call_gemini(
-            trimmed_audio=audio,
-            mode="clean_only",
-            settings_snap=settings,
-            stt_router=router_ok,
-            engine=engine,
-            vocab_terms=[],
-        )
-        assert pair is not None
-        assert "app.py" in pair[1].output
-
-        # 4. STTError reports back to stt_router.report_error("gemini", exc)
-        reported: list[tuple[str, Exception]] = []
-        gem_err = _FakeGemini(STTUnavailableError("503 down", backend="gemini", status_code=503))
-        router_err = STTRouter(settings=settings, backends={"gemini": gem_err})
-        monkeypatch.setattr(router_err, "report_error", lambda p, e: reported.append((p, e)))
-        assert (
-            try_single_call_gemini(
-                trimmed_audio=audio,
-                mode="clean_only",
-                settings_snap=settings,
-                stt_router=router_err,
-                engine=engine,
-                vocab_terms=[],
-            )
-            is None
-        )
-        assert len(reported) == 1 and reported[0][0] == "gemini"
-    finally:
-        engine.close()
-
-
 def test_voiceprompt_tray_error_icon_differs_from_recording_and_wizard_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -817,6 +679,7 @@ def test_groq_whisper_http_error_mapping_and_retry_after_safety(
             base_url="https://api.groq.com/openai/v1",
             transport=httpx.MockTransport(lambda _req: resp),
         )
+        conn_mgr._client_urls["groq"] = "https://api.groq.com/openai/v1"
         try:
             backend = groq_mod.GroqWhisperBackend(conn_manager=conn_mgr)
             backend.transcribe(b"fLaC0000")
@@ -838,11 +701,9 @@ def test_groq_whisper_http_error_mapping_and_retry_after_safety(
         _run_with_response(httpx.Response(503, text="Service Unavailable"))
 
 
-def test_phase4_gemini_audio_schema_usage_and_http2_fallback(
+def test_phase4_gemini_audio_usage_and_http2_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import json
-
     import httpx
 
     import voiceprompt.stt.gemini_audio as ga_mod
@@ -864,26 +725,12 @@ def test_phase4_gemini_audio_schema_usage_and_http2_fallback(
     finally:
         c.close()
 
-    # 2. transcribe() captures usageMetadata tokens; transcribe_and_refine(mode=clean_plus_improved)
-    #    sends structured {enhanced} schema and sentence_punctuation="never" instruction
-    captured_payloads: list[dict[str, Any]] = []
-
-    def _handler(req: httpx.Request) -> httpx.Response:
-        body = json.loads(req.content.decode("utf-8"))
-        captured_payloads.append(body)
-        if body.get("generationConfig", {}).get("responseMimeType") == "application/json":
-            resp_text = json.dumps(
-                {
-                    "transcript": "fix auth",
-                    "output": {"enhanced": "Fix authentication middleware"},
-                }
-            )
-        else:
-            resp_text = "fix auth"
+    # 2. transcribe() captures usageMetadata tokens cleanly
+    def _handler(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             json={
-                "candidates": [{"content": {"parts": [{"text": resp_text}]}}],
+                "candidates": [{"content": {"parts": [{"text": "fix auth"}]}}],
                 "usageMetadata": {"promptTokenCount": 123, "candidatesTokenCount": 45},
             },
         )
@@ -896,22 +743,9 @@ def test_phase4_gemini_audio_schema_usage_and_http2_fallback(
     )
     try:
         tr = backend.transcribe(b"fLaC0000")
+        assert tr.text == "fix auth"
         assert tr.input_tokens == 123
         assert tr.output_tokens == 45
-
-        sc_res = backend.transcribe_and_refine(
-            b"fLaC0000",
-            mode="clean_plus_improved",
-            sentence_punctuation="never",
-        )
-        assert sc_res.input_tokens == 123 and sc_res.output_tokens == 45
-        assert sc_res.transcript == "fix auth"
-        assert json.loads(sc_res.output)["enhanced"] == "Fix authentication middleware"
-        sc_payload = captured_payloads[-1]
-        schema = sc_payload["generationConfig"]["responseSchema"]
-        assert set(schema["properties"]["output"]["required"]) == {"enhanced"}
-        prompt_text = sc_payload["contents"][0]["parts"][1]["text"]
-        assert "trailing sentence-ending punctuation" in prompt_text.lower()
     finally:
         backend.close()
 

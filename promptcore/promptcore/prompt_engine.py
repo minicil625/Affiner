@@ -1,12 +1,11 @@
 """
-`PromptEngine` — Unified public API for TextPrompt AI and VoicePrompt AI (§4.2, §4.11, Task 3.3).
+`PromptEngine` — Unified public API for TextPrompt AI and VoicePrompt AI.
 Coordinates:
   - Deterministic masking & rule pipeline (`RulePipeline`)
-  - Mode 1 fast-path evaluation (`FastPathSignals`)
-  - Streaming early-abort & post-generation safety guards (§4.11)
+  - Mode 1 fast-path evaluation (`FastPathSignals`) and post-generation safety guards
   - Mode 2 `{enhanced}` rendering and guard validation
   - Mode 3 `StructuredPrompt` validation and 1-step repair retry on the next provider
-  - Long-input chunking (> 150 words) and 256-entry LRU caching
+  - 256-entry in-memory LRU caching
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ from typing import Any, Final, Literal
 from pydantic import ValidationError
 
 from promptcore.cache import PromptCache
-from promptcore.chunking import CHUNK_TRIGGER_WORDS, process_chunks_parallel, split_into_chunks
 from promptcore.config import CoreSettings
 from promptcore.llm.base import LLMBackend, LLMError, LLMResult
 from promptcore.llm.net import ConnectionManager
@@ -196,10 +194,18 @@ class PromptEngine:
             input_type=input_type,
             sentence_punctuation=self.settings.modes.sentence_punctuation,
         )
+        base_urls = {
+            name: cfg.base_url
+            for name, cfg in self.settings.providers.items()
+            if cfg.base_url
+        }
         backend_conn_mgr = getattr(backend, "conn_manager", None)
-        self.conn_manager = (
-            backend_conn_mgr if isinstance(backend_conn_mgr, ConnectionManager) else ConnectionManager()
-        )
+        if isinstance(backend_conn_mgr, ConnectionManager):
+            self.conn_manager = backend_conn_mgr
+            if base_urls:
+                self.conn_manager.set_base_urls(base_urls)
+        else:
+            self.conn_manager = ConnectionManager(base_urls=base_urls)
         self.backend = backend or OpenAICompatibleBackend(conn_manager=self.conn_manager)
         self.router = LLMRouter(
             settings=self.settings,
@@ -208,6 +214,16 @@ class PromptEngine:
             on_notice=on_notice,
         )
         self.cache = PromptCache(capacity=256)
+
+    def sync_base_urls(self) -> None:
+        """Refresh `ConnectionManager` custom base_url overrides from `self.settings`."""
+        self.conn_manager.set_base_urls(
+            {
+                name: cfg.base_url
+                for name, cfg in self.settings.providers.items()
+                if cfg.base_url
+            }
+        )
 
     def close(self) -> None:
         """Shut down the LLM router, backend, and pooled HTTP clients cleanly."""
@@ -406,108 +422,9 @@ class PromptEngine:
 
         t_llm0 = time.perf_counter()
         system_prompt = build_system_prompt("clean_only", self.input_type)
-
-        # Long-input chunking (> 150 words, §4.13)
-        if pipe_res.signals.word_count > CHUNK_TRIGGER_WORDS:
-            import threading
-
-            chunks = split_into_chunks(pipe_res.masked_text)
-            last_provider = "-"
-            last_model = "-"
-            succeeded_chunks = 0
-            failed_chunks = 0
-            chunk_meta_lock = threading.Lock()
-
-            def _check_chunk_guard(cand_masked: str, ref_chunk: str, expected_indices: list[int]) -> bool:
-                if any(old < 0 or old >= len(pipe_res.spans) for old in expected_indices):
-                    return False
-                if sorted(int(m) for m in PLACEHOLDER_RE.findall(cand_masked)) != sorted(expected_indices):
-                    return False
-                # Re-map chunk placeholders to a local 0..k-1 range so full check_clean_guard runs cleanly
-                unique_sorted = sorted(set(expected_indices))
-                local_map = {old: idx for idx, old in enumerate(unique_sorted)}
-                norm_cand = PLACEHOLDER_RE.sub(lambda m: f"⟦{local_map[int(m.group(1))]}⟧", cand_masked)
-                norm_ref = PLACEHOLDER_RE.sub(lambda m: f"⟦{local_map[int(m.group(1))]}⟧", ref_chunk)
-                local_spans = [pipe_res.spans[old] for old in unique_sorted]
-                return check_clean_guard(
-                    norm_cand,
-                    norm_ref,
-                    local_spans,
-                    check_line_structure=True,
-                )
-
-            def _run_chunk(chunk_masked: str) -> str:
-                nonlocal last_provider, last_model, succeeded_chunks, failed_chunks
-                chunk_spans_indices = [
-                    int(m) for m in PLACEHOLDER_RE.findall(chunk_masked) if 0 <= int(m) < len(pipe_res.spans)
-                ]
-                user_msg = build_user_message(chunk_masked, self.input_type, pipe_res.vocab_hints)
-                est_in_tok = max(16, len(chunk_masked) // 4)
-                max_tok = int(1.3 * est_in_tok + 32)
-                try:
-                    llm_res = self.router.route(
-                        "clean_only",
-                        system_prompt,
-                        user_msg,
-                        max_tokens=max_tok,
-                        stop=["</output>"],
-                        early_abort_check=is_answering_prefix,
-                        post_guard=lambda r: _check_chunk_guard(
-                            _strip_output_tags(r.text),
-                            chunk_masked,
-                            chunk_spans_indices,
-                        ),
-                    )
-                    with chunk_meta_lock:
-                        last_provider = llm_res.provider
-                        last_model = llm_res.model
-                        succeeded_chunks += 1
-                    return _strip_output_tags(llm_res.text)
-                except LLMError:
-                    with chunk_meta_lock:
-                        failed_chunks += 1
-                    return chunk_masked
-
-            combined_masked = process_chunks_parallel(chunks, _run_chunk)
-            llm_s = time.perf_counter() - t_llm0
-            if verify(combined_masked, pipe_res.spans) and succeeded_chunks > 0:
-                final_text = unmask(combined_masked, pipe_res.spans)
-                partial_notice = (
-                    "Partial fallback: some chunks used local rules"
-                    if failed_chunks > 0
-                    else None
-                )
-                return ProcessResult(
-                    output=final_text,
-                    mode="clean_only",
-                    path="llm",
-                    provider=last_provider,
-                    model=last_model,
-                    timings={
-                        "rules_s": round(rules_s, 4),
-                        "llm_s": round(llm_s, 4),
-                        "total_s": round(time.perf_counter() - t_start, 4),
-                    },
-                    notice=partial_notice,
-                )
-            return ProcessResult(
-                output=pipe_res.text,
-                mode="clean_only",
-                path="fallback",
-                provider="local",
-                model="rules",
-                timings={
-                    "rules_s": round(rules_s, 4),
-                    "llm_s": round(llm_s, 4),
-                    "total_s": round(time.perf_counter() - t_start, 4),
-                },
-                notice="Rules only (offline / quota)",
-            )
-
-        # Standard single-call Mode 1
         user_msg = build_user_message(pipe_res.masked_text, self.input_type, pipe_res.vocab_hints)
         est_in_tokens = max(16, len(pipe_res.masked_text) // 4)
-        max_tokens = int(1.3 * est_in_tokens + 32)
+        max_tokens = min(2048, max(256, int(1.3 * est_in_tokens + 64)))
 
         try:
             llm_res: LLMResult = self.router.route(
@@ -516,7 +433,6 @@ class PromptEngine:
                 user_msg,
                 max_tokens=max_tokens,
                 stop=["</output>"],
-                early_abort_check=is_answering_prefix,
                 post_guard=lambda r: check_clean_guard(
                     _strip_output_tags(r.text),
                     pipe_res.masked_text,
