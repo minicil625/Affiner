@@ -38,10 +38,10 @@ class StructuredPrompt(BaseModel):
 
 def render_mode2_output(clean: str, enhanced: str) -> str:
     """
-    Render Mode 2 output using the exact PRD template (§4.10):
-    `{clean}\\n\\n---\\n**Enhanced Prompt:**\\n{enhanced}`
+    Render Mode 2 output as the enhanced prompt directly (no double-paste).
+    Falls back to `clean` if `enhanced` is unexpectedly blank.
     """
-    return f"{clean.strip()}\n\n---\n**Enhanced Prompt:**\n{enhanced.strip()}"
+    return enhanced.strip() or clean.strip()
 
 
 def render_mode3_output(

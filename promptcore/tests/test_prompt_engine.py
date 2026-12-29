@@ -120,7 +120,7 @@ def test_mode1_guard_blocks_answering_and_dropped_placeholders(tmp_path: Path) -
     assert not res.output.startswith("Sure")
 
 
-def test_mode2_renders_prd_template_with_unmasked_spans(tmp_path: Path) -> None:
+def test_mode2_renders_enhanced_prompt_only_with_unmasked_spans(tmp_path: Path) -> None:
     settings = CoreSettings()
     settings.routing.clean_plus_improved.hedge.enabled = False
 
@@ -142,8 +142,8 @@ def test_mode2_renders_prd_template_with_unmasked_spans(tmp_path: Path) -> None:
 
     res = engine.process("pls fix the bug in `auth_service.py`", mode="clean_plus_improved")
     assert res.path == "llm"
-    assert "---\n**Enhanced Prompt:**\n" in res.output
-    assert "`auth_service.py`" in res.output
+    assert res.output == "Diagnose and fix the bug in `auth_service.py`, adding unit tests to verify the fix."
+    assert "**Enhanced Prompt:**" not in res.output
 
 
 def test_mode3_structured_json_repairs_on_next_provider(tmp_path: Path) -> None:

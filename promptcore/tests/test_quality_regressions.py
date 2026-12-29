@@ -296,7 +296,7 @@ def test_prompt_cache_keys_on_settings_and_mode2_rejects_empty_clean(tmp_path: P
         res_m2 = engine.process("he don't like this", mode="clean_plus_improved")
         assert res_m2.path == "llm"
         assert calls == 2
-        assert "Fixed grammar." in res_m2.output
+        assert res_m2.output == "Enhanced prompt text here."
 
         # Changing sentence_punctuation must miss the cache instead of returning stale output
         settings.modes.fast_path = True

@@ -426,10 +426,12 @@ def run_evaluation_suite(
         if idx < 30:
             mode2_checks += 1
             res2 = engine.process(case.input, mode="clean_plus_improved")
-            if "---\n**Enhanced Prompt:**\n" in res2.output and not is_answering_prefix(res2.output):
-                enh_part = res2.output.split("**Enhanced Prompt:**\n", 1)[1]
-                if 1 <= len(enh_part.split()) <= 150:
-                    mode2_valid += 1
+            if (
+                res2.path == "llm"
+                and not is_answering_prefix(res2.output)
+                and 1 <= len(res2.output.split()) <= 150
+            ):
+                mode2_valid += 1
 
             mode3_checks += 1
             res3 = engine.process(case.input, mode="structured_json")

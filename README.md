@@ -57,7 +57,7 @@ Both apps can run side-by-side without shortcut collisions:
 ## Output Modes
 
 1. **Mode 1 (`clean_only`, default):** Fixes typos, shorthand (`typed` only), vocal fillers, spoken coding syntax (`app dot py` → `app.py`, `dash b` → `-b`), self-corrections, and technical capitalization while protecting code blocks, URLs, file paths, and identifiers (`⟦n⟧`). Clean inputs take the `< 10 ms` local fast path with zero API calls.
-2. **Mode 2 (`clean_plus_improved`):** Outputs cleaned text plus a concise **Enhanced Prompt** tailored for AI coding assistants.
+2. **Mode 2 (`clean_plus_improved`):** Outputs a concise **Enhanced Prompt** tailored for AI coding assistants (ready to paste directly without duplicating the original text).
 3. **Mode 3 (`structured_json`):** Converts natural language into schema-validated JSON (`goal`, `context`, `requirements`, `constraints`, `steps`, `expected_output`), with automatic 1-step repair retry on the next provider.
 
 ---
