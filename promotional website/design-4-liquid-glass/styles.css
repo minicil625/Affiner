@@ -1,0 +1,1041 @@
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Display";
+  src: url("../assets/fonts/InterDisplay-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Display";
+  src: url("../assets/fonts/InterDisplay-ExtraBold.woff2") format("woff2");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #edf3fa;
+  --ink: #0f172a;
+  --muted: #475569;
+  --subtle: #64748b;
+  --sky: #0ea5e9;
+  --aqua: #0d9488;
+  --font-display: "Inter Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ease-liquid: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+/* Keep html free of overflow-x: clip so position: sticky works on every mobile WebView */
+html {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  min-height: 100svh;
+  overflow-x: clip;
+  line-height: 1.5;
+}
+
+/* =========================================================
+   CORE LIQUID GLASS SURFACE MATERIAL
+   Double specular rim + frosted refraction + soft ambient lift
+   ========================================================= */
+.glass-surface {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(241, 248, 255, 0.44) 55%,
+    rgba(255, 255, 255, 0.62) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  box-shadow:
+    0 24px 56px -22px rgba(15, 23, 42, 0.16),
+    0 4px 14px -4px rgba(14, 165, 233, 0.10),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
+    inset 0 -1.5px 3px rgba(15, 23, 42, 0.06);
+}
+
+.glass-surface--clear {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.86) 0%,
+    rgba(240, 250, 255, 0.68) 55%,
+    rgba(255, 255, 255, 0.82) 100%
+  );
+}
+
+/* Full-Viewport Procedural Liquid Light Backdrop */
+.liquid-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: clip;
+  background:
+    radial-gradient(ellipse 85% 65% at 18% 20%, rgba(125, 211, 252, 0.46), transparent 68%),
+    radial-gradient(ellipse 75% 60% at 84% 28%, rgba(94, 234, 212, 0.36), transparent 66%),
+    radial-gradient(ellipse 70% 55% at 50% 85%, rgba(254, 215, 170, 0.34), transparent 70%),
+    #edf3fa;
+}
+
+.liquid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.liquid-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, transparent 22%, transparent 80%, rgba(237, 243, 250, 0.55) 100%);
+}
+
+/* Native Scroll Progress Bar */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: linear-gradient(90deg, #0ea5e9, #14b8a6);
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  z-index: 100;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
+    @keyframes lg-progress {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+    .scroll-progress {
+      animation: lg-progress auto linear both;
+      animation-timeline: scroll(root block);
+      animation-range: 0% 100%;
+    }
+  }
+}
+
+/* Floating Liquid Glass Header */
+.glass-header {
+  position: fixed;
+  top: 14px;
+  left: 0;
+  right: 0;
+  z-index: 80;
+  padding: 0 14px;
+  pointer-events: none;
+}
+
+.glass-header__pill {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 8px 10px 8px 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  box-shadow:
+    0 12px 32px -12px rgba(15, 23, 42, 0.14),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: auto;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 15.5px;
+  letter-spacing: -0.03em;
+}
+
+.glass-nav {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.glass-nav a {
+  text-decoration: none;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: color 0.2s ease;
+}
+
+.glass-nav a:hover {
+  color: var(--ink);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.glass-chip-btn {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.56);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+.glass-chip-btn:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.obsidian-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: transform 0.25s var(--ease-liquid), background-color 0.2s ease;
+}
+
+.obsidian-pill:hover {
+  background: #0284c7;
+  transform: translateY(-1px);
+}
+
+main {
+  position: relative;
+  z-index: 2;
+}
+
+/* =========================================================
+   ACT 1 — HERO
+   ========================================================= */
+.act--hero {
+  height: 150svh;
+  position: relative;
+}
+
+.hero-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  display: grid;
+  place-items: center;
+  padding: 84px 20px 36px;
+}
+
+.hero-stage {
+  max-width: 780px;
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  will-change: transform, opacity;
+}
+
+.droplet-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 22px 12px;
+  border-radius: 999px;
+  margin-bottom: 26px;
+}
+
+.goo-svg {
+  display: block;
+  width: 210px;
+  height: 46px;
+}
+
+.droplet-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.motion-paused) .goo-drop--1 {
+    animation: drop-merge-l 3.6s ease-in-out infinite;
+  }
+  body:not(.motion-paused) .goo-drop--3 {
+    animation: drop-merge-r 3.6s ease-in-out infinite;
+  }
+  @keyframes drop-merge-l {
+    0%, 100% { transform: translateX(0); }
+    50% { transform: translateX(46px); }
+  }
+  @keyframes drop-merge-r {
+    0%, 100% { transform: translateX(0); }
+    50% { transform: translateX(-46px); }
+  }
+}
+
+.hero-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(42px, 9.2vw, 92px);
+  line-height: 0.98;
+  letter-spacing: -0.048em;
+  color: var(--ink);
+}
+
+.glass-ink {
+  background: linear-gradient(120deg, #0284c7 0%, #0d9488 55%, #0f172a 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero-sub {
+  margin-top: 20px;
+  max-width: 440px;
+  font-size: clamp(16.5px, 2.2vw, 20px);
+  color: var(--muted);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.hero-ctas {
+  margin-top: 32px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.btn-obsidian {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 13px 26px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #ffffff;
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 600;
+  box-shadow: 0 18px 38px -14px rgba(15, 23, 42, 0.38);
+  transition: transform 0.25s var(--ease-liquid), background-color 0.2s ease;
+}
+
+.btn-obsidian:hover {
+  background: #0284c7;
+  transform: translateY(-2px);
+}
+
+.btn-glass {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 13px 24px;
+  border-radius: 999px;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 600;
+  transition: transform 0.25s var(--ease-liquid);
+}
+
+.btn-glass:hover {
+  transform: translateY(-2px);
+}
+
+/* =========================================================
+   ACT 2 — PINNED SCROLL-SCRUBBED LIQUID MAGNIFYING LENS
+   ========================================================= */
+.act--lens {
+  height: 260svh;
+  position: relative;
+}
+
+.lens-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 84px 20px 36px;
+  gap: 24px;
+}
+
+.lens-meta {
+  width: min(820px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lens-step {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: #0284c7;
+}
+
+.lens-pills {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.step-dot {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  color: var(--subtle);
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+.step-dot.is-active {
+  background: var(--ink);
+  color: #ffffff;
+  border-color: var(--ink);
+}
+
+.refract-stage {
+  position: relative;
+  width: min(820px, 100%);
+  min-height: clamp(220px, 34svh, 310px);
+  border-radius: 30px;
+  overflow: hidden;
+  box-shadow:
+    0 32px 72px -28px rgba(15, 23, 42, 0.20),
+    0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+
+.refract-plane {
+  position: absolute;
+  inset: 0;
+  border-radius: 30px;
+  padding: clamp(24px, 5vw, 52px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  border: none;
+  box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.95);
+}
+
+.refract-plane--raw {
+  background: rgba(226, 236, 248, 0.72);
+}
+
+.refract-plane--sharp {
+  clip-path: inset(0 100% 0 0);
+  will-change: clip-path;
+}
+
+.plane-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+
+.plane-badge--sharp {
+  color: #0284c7;
+}
+
+.plane-text {
+  font-family: var(--font-display);
+  font-size: clamp(22px, 4.4vw, 42px);
+  line-height: 1.24;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+}
+
+.plane-text--raw {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.filler {
+  opacity: 0.55;
+  font-style: italic;
+}
+
+.typo {
+  text-decoration: underline wavy rgba(239, 68, 68, 0.65);
+  text-underline-offset: 5px;
+}
+
+.spoken-code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+}
+
+.crystal-chip {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  font-weight: 600;
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(20, 184, 166, 0.16));
+  border: 1px solid rgba(14, 165, 233, 0.34);
+  color: #0369a1;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* Sliding Convex Liquid Glass Lens Bar */
+.liquid-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 26px;
+  margin-left: -13px;
+  z-index: 8;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.liquid-bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(255, 255, 255, 0.92) 48%,
+    rgba(56, 189, 248, 0.45) 68%,
+    rgba(255, 255, 255, 0.15) 100%
+  );
+  backdrop-filter: blur(8px) saturate(210%);
+  -webkit-backdrop-filter: blur(8px) saturate(210%);
+  box-shadow:
+    0 0 24px rgba(14, 165, 233, 0.28),
+    inset 0 0 2px rgba(255, 255, 255, 0.95);
+}
+
+.liquid-bar__lens {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.94), rgba(224, 242, 254, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 10px 24px -6px rgba(15, 23, 42, 0.26),
+    inset 0 2px 2px rgba(255, 255, 255, 1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lens-footnote {
+  font-size: 14px;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* =========================================================
+   ACT 3 — FLUID-MORPHING LIQUID GLASS MODE VESSEL
+   ========================================================= */
+.act--modes {
+  height: 270svh;
+  position: relative;
+}
+
+.modes-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 84px 20px 36px;
+  gap: 26px;
+}
+
+.glass-seg-control {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(84px, 1fr));
+  padding: 5px;
+  border-radius: 999px;
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: calc((100% - 10px) / 3);
+  height: calc(100% - 10px);
+  border-radius: 999px;
+  background: var(--ink);
+  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.35);
+  transition: transform 0.45s var(--ease-liquid);
+  pointer-events: none;
+}
+
+.seg-btn {
+  position: relative;
+  z-index: 2;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 9px 14px;
+  font-family: var(--font-body);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.25s ease;
+}
+
+.seg-btn.is-active {
+  color: #ffffff;
+}
+
+.mode-vessel {
+  position: relative;
+  width: min(760px, 100%);
+  min-height: clamp(240px, 36svh, 320px);
+  border-radius: 34px;
+  padding: clamp(24px, 4.5vw, 44px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  transition:
+    background 0.55s var(--ease-liquid),
+    border-color 0.55s var(--ease-liquid),
+    border-radius 0.55s var(--ease-liquid),
+    color 0.45s ease;
+}
+
+.mode-vessel[data-tint="1"] {
+  border-radius: 42px 24px 42px 24px;
+  background: linear-gradient(145deg, rgba(236, 254, 255, 0.80), rgba(204, 251, 241, 0.55), rgba(255, 255, 255, 0.72));
+}
+
+.mode-vessel[data-tint="2"] {
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(15, 23, 42, 0.86), rgba(15, 23, 42, 0.72));
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #f8fafc;
+  box-shadow:
+    0 32px 72px -24px rgba(15, 23, 42, 0.45),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.32);
+}
+
+.vessel-specular {
+  position: absolute;
+  inset: -40%;
+  background: radial-gradient(circle at 30% 20%, rgba(255, 255, 255, 0.55), transparent 52%);
+  pointer-events: none;
+  transition: transform 0.6s var(--ease-liquid);
+}
+
+.mode-vessel[data-tint="2"] .vessel-specular {
+  background: radial-gradient(circle at 70% 20%, rgba(56, 189, 248, 0.22), transparent 52%);
+}
+
+.vessel-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.vessel-index {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: #0284c7;
+}
+
+.mode-vessel[data-tint="2"] .vessel-index {
+  color: #38bdf8;
+}
+
+.vessel-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--subtle);
+}
+
+.vessel-kbd kbd {
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.mode-vessel[data-tint="2"] .vessel-kbd kbd {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.20);
+  color: #f8fafc;
+}
+
+.vessel-slides {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  flex: 1;
+  margin-top: 18px;
+}
+
+.vessel-slide {
+  grid-area: 1 / 1;
+  width: 100%;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  opacity: 0;
+  transform: translateY(18px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 0.45s var(--ease-liquid), transform 0.45s var(--ease-liquid);
+}
+
+.vessel-slide.is-active {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.vessel-quote {
+  font-family: var(--font-display);
+  font-size: clamp(22px, 4vw, 38px);
+  line-height: 1.26;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+  max-width: 640px;
+}
+
+.vessel-wave {
+  display: block;
+  width: min(380px, 90%);
+  height: 38px;
+}
+
+.vessel-json {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: clamp(13.5px, 2.2vw, 18px);
+  line-height: 1.65;
+  color: #7dd3fc;
+  padding: 14px 20px;
+  border-left: 2px solid #38bdf8;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* =========================================================
+   ACT 4 — INTERACTIVE CONVEX LIQUID KEYCAPS
+   ========================================================= */
+.act--triggers {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 96px 20px 72px;
+}
+
+.triggers-inner {
+  width: min(760px, 100%);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 30px;
+}
+
+.section-heading {
+  font-family: var(--font-display);
+  font-size: clamp(34px, 7vw, 64px);
+  font-weight: 800;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+}
+
+.glass-keys-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.liquid-keycap {
+  appearance: none;
+  border-radius: 26px;
+  padding: clamp(22px, 4vw, 34px) 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  color: var(--ink);
+  cursor: pointer;
+  transition: transform 0.3s var(--ease-liquid), box-shadow 0.25s ease;
+}
+
+.liquid-keycap:hover {
+  transform: translateY(-3px) scale(1.01);
+  box-shadow:
+    0 28px 60px -20px rgba(14, 165, 233, 0.24),
+    inset 0 2px 2px rgba(255, 255, 255, 1);
+}
+
+.liquid-keycap:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+.lk-tag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #0284c7;
+}
+
+.lk-combo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  color: var(--subtle);
+}
+
+.lk-combo kbd {
+  padding: 7px 13px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(255, 255, 255, 1);
+  box-shadow:
+    0 4px 10px -4px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.live-drop {
+  width: 100%;
+  border-radius: 22px;
+  padding: 18px 22px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+}
+
+.live-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #ffffff;
+}
+
+.live-text {
+  font-family: var(--font-display);
+  font-size: clamp(15.5px, 2.2vw, 19px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* =========================================================
+   ACT 5 — CRYSTAL PORTAL FINALE
+   ========================================================= */
+.act--finale {
+  height: 135svh;
+  position: relative;
+}
+
+.finale-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  display: grid;
+  place-items: center;
+  padding: 80px 20px 44px;
+}
+
+.portal-ring {
+  position: absolute;
+  width: min(560px, 88vw);
+  height: min(560px, 88vw);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  will-change: transform, opacity;
+}
+
+.finale-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+}
+
+.finale-drop {
+  width: 82px;
+  height: 82px;
+  border-radius: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.finale-wordmark {
+  font-family: var(--font-display);
+  font-size: clamp(46px, 11vw, 96px);
+  font-weight: 800;
+  line-height: 0.94;
+  letter-spacing: -0.05em;
+}
+
+.finale-sub {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.finale-back {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--muted);
+  text-decoration: none;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+}
+
+.finale-back:hover {
+  color: var(--ink);
+}
+
+/* Reduced motion & mobile responsiveness */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .act--hero, .act--lens, .act--modes, .act--finale { height: auto; }
+  .hero-sticky, .lens-sticky, .modes-sticky, .finale-sticky { position: static; height: auto; padding: 92px 20px 56px; }
+  .refract-plane--sharp { clip-path: inset(0 0 0 0) !important; }
+  .liquid-bar, .portal-ring { display: none; }
+}
+
+@media (max-width: 720px) {
+  .glass-nav { display: none; }
+  .glass-keys-grid { grid-template-columns: 1fr; }
+  .live-drop { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .lens-pills { display: none; }
+}

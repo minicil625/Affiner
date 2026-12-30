@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>AFFINER — Signal Press</title>
+  <meta name="description" content="Messy in. Sharp out. Free, open-source Windows tray app that turns voice or highlighted text into crisp prompts at your cursor.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230A0A0C'/%3E%3Cpath d='M32 10L54 54H43L38.5 44H25.5L21 54H10L32 10ZM32 25L28 35H36L32 25Z' fill='%23F5E600'/%3E%3Ccircle cx='52' cy='12' r='5' fill='%23FF2442'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#act-1">Skip to content</a>
+
+  <!-- Full-viewport 60fps Procedural Halftone & Punctuation-Matrix Wave Engine -->
+  <canvas id="signal-canvas" aria-hidden="true"></canvas>
+
+  <!-- Floating Swiss Index Chrome -->
+  <header class="swiss-bar" id="swiss-bar" data-polarity="light">
+    <div class="swiss-bar__left">
+      <a class="brand-lockup" href="#act-1" aria-label="Affiner Home">
+        <span class="rec-dot" aria-hidden="true"></span>
+        <span class="brand-name">AFFINER</span>
+        <span class="brand-meta" aria-hidden="true">// WIN</span>
+      </a>
+    </div>
+
+    <div class="swiss-bar__center" aria-hidden="true">
+      <span class="act-counter" id="act-counter">01 / 05</span>
+      <span class="progress-rail">
+        <span class="progress-fill" id="progress-fill"></span>
+      </span>
+    </div>
+
+    <div class="swiss-bar__right">
+      <button type="button" class="motion-btn" id="motion-toggle">Pause motion</button>
+      <a class="cta-pill" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
+        <span>GET FREE</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <!-- ================================================================
+         ACT 1 — COLOSSAL KINETIC POSTER (CHALK WHITE)
+         ================================================================ -->
+    <section class="act act-hero" id="act-1" data-act="1" data-polarity="light" aria-labelledby="hero-title">
+      <div class="act-hero__sticky">
+        <div class="hero-top-strip">
+          <span class="mono-tag">FREE · OPEN SOURCE · WINDOWS TRAY</span>
+          <span class="mono-tag hero-spec" aria-hidden="true">PRESS // 05</span>
+        </div>
+
+        <div class="hero-poster">
+          <h1 class="poster-headline" id="hero-title" aria-label="Messy in. Sharp out.">
+            <span class="poster-row poster-row--left" aria-hidden="true">
+              <span class="poster-word">MESSY</span>
+              <span class="poster-slash">/</span>
+            </span>
+            <span class="poster-row poster-row--right" aria-hidden="true">
+              <span class="poster-serif">in.</span>
+            </span>
+            <span class="poster-row poster-row--left poster-row--sharp" aria-hidden="true">
+              <span class="marker-wipe">
+                <span class="marker-wipe__bg"></span>
+                <span class="poster-word">SHARP</span>
+              </span>
+            </span>
+            <span class="poster-row poster-row--right" aria-hidden="true">
+              <span class="poster-word">OUT</span><span class="poster-dot">.</span>
+            </span>
+          </h1>
+        </div>
+
+        <div class="hero-bottom-strip">
+          <p class="hero-sub">Voice or highlighted text → crisp prompt at your cursor.</p>
+          <div class="hero-actions">
+            <a class="btn-brutal btn-brutal--ink" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
+              <span>DOWNLOAD FOR WINDOWS</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+            <a class="btn-brutal btn-brutal--ghost" href="#act-2">
+              <span>SCROLL TO SNAP</span>
+              <span aria-hidden="true">↓</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         ACT 2 — DIAGONAL GUILLOTINE POLARITY FLIP (CHALK -> CARBON + YELLOW)
+         ================================================================ -->
+    <section class="act act-guillotine" id="act-2" data-act="2" data-polarity="flip" aria-labelledby="guillotine-title">
+      <div class="guillotine-sticky">
+        <h2 class="sr-only" id="guillotine-title">Speak ramble. Snap to signal. Code and paths untouched.</h2>
+
+        <!-- Layer A: Before (Chalk White, Chaotic Spoken Words) -->
+        <div class="guillotine-layer guillotine-layer--before">
+          <div class="stage-grid">
+            <div class="stage-header">
+              <span class="mono-tag">02 // RAW SPEECH</span>
+              <span class="stage-kicker" aria-hidden="true">SPEAK RAMBLE.</span>
+            </div>
+
+            <div class="ramble-field" aria-hidden="true">
+              <span class="ramble-chip ramble-chip--1">“uhh make the</span>
+              <span class="ramble-chip ramble-chip--2">retry loop in</span>
+              <span class="ramble-chip ramble-chip--3">like not hammer</span>
+              <span class="ramble-chip ramble-chip--4">the api so hard…”</span>
+            </div>
+
+            <div class="stage-footer">
+              <span class="mono-tag">NOISY INPUT</span>
+              <span class="mono-tag">UNSTRUCTURED</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Layer B: After (Pitch Carbon + Signal Yellow, Clipped by Diagonal Guillotine) -->
+        <div class="guillotine-layer guillotine-layer--after" id="guillotine-after">
+          <div class="stage-grid">
+            <div class="stage-header">
+              <span class="mono-tag mono-tag--yellow">02 // LOCKED SIGNAL</span>
+              <span class="stage-kicker stage-kicker--yellow" aria-hidden="true">SNAP TO SIGNAL.</span>
+            </div>
+
+            <div class="signal-rails">
+              <div class="signal-rail signal-rail--1">
+                <span class="rail-index" aria-hidden="true">01</span>
+                <p class="rail-text">Add exponential backoff with jitter to</p>
+              </div>
+              <div class="signal-rail signal-rail--2 signal-rail--spacer" aria-hidden="true">
+                <span class="rail-index">02</span>
+                <span class="rail-guide-line"></span>
+              </div>
+              <div class="signal-rail signal-rail--3">
+                <span class="rail-index" aria-hidden="true">03</span>
+                <p class="rail-text">Cap at 3 retries to prevent API hammering.</p>
+              </div>
+            </div>
+
+            <div class="stage-footer">
+              <span class="mono-tag mono-tag--yellow">ALIGNED OUTPUT</span>
+              <span class="mono-tag">PASTED AT CURSOR</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Diagonal Signal Yellow Guillotine Blade -->
+        <div class="guillotine-blade" id="guillotine-blade" aria-hidden="true"></div>
+
+        <!-- Layer C: Immovable Yellow Industrial Clamp (CODE UNTOUCHED) -->
+        <div class="code-clamp-wrap">
+          <div class="code-clamp">
+            <span class="clamp-bolt clamp-bolt--tl" aria-hidden="true"></span>
+            <span class="clamp-bolt clamp-bolt--tr" aria-hidden="true"></span>
+            <span class="clamp-bolt clamp-bolt--bl" aria-hidden="true"></span>
+            <span class="clamp-bolt clamp-bolt--br" aria-hidden="true"></span>
+            <span class="clamp-badge">CODE UNTOUCHED</span>
+            <code class="clamp-path">./src/net/retry.ts</code>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         ACT 3 — 3-SHEET PRESS STACK (300SVH STICKY PEELING POSTER SHEETS)
+         ================================================================ -->
+    <section class="act act-press" id="act-3" data-act="3" data-polarity="stack" aria-label="Three refinement modes">
+      <!-- Sheet 01: Stark Chalk White -->
+      <div class="press-slot" data-sheet="1">
+        <article class="press-sheet press-sheet--white" id="sheet-1" data-polarity="light">
+          <div class="press-ghost-num" aria-hidden="true">01</div>
+          <div class="press-sheet__inner">
+            <div class="press-top">
+              <span class="mono-tag">01 // CLEAN</span>
+              <button type="button" class="keycap-pill" data-rescramble="sheet-1-code" title="Replay cipher decode">
+                <kbd>CTRL</kbd>+<kbd>ALT</kbd>+<kbd>1</kbd>
+              </button>
+            </div>
+
+            <div class="press-main">
+              <h2 class="press-title">CLEAN.</h2>
+              <div class="press-card">
+                <span class="press-card__label">OUTPUT</span>
+                <p class="press-output cipher-text" id="sheet-1-code" data-cipher="Add exponential backoff to ./src/net/retry.ts so it stops hammering the API.">Add exponential backoff to ./src/net/retry.ts so it stops hammering the API.</p>
+              </div>
+            </div>
+
+            <div class="press-bottom">
+              <span class="press-note">Strips filler. Keeps your voice.</span>
+              <span class="mono-tag" aria-hidden="true">SHEET 01 / 03</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Sheet 02: Electric Signal Yellow -->
+      <div class="press-slot" data-sheet="2">
+        <article class="press-sheet press-sheet--yellow" id="sheet-2" data-polarity="yellow">
+          <div class="press-ghost-num" aria-hidden="true">02</div>
+          <div class="press-sheet__inner">
+            <div class="press-top">
+              <span class="mono-tag">02 // ENHANCED</span>
+              <button type="button" class="keycap-pill keycap-pill--dark" data-rescramble="sheet-2-code" title="Replay cipher decode">
+                <kbd>CTRL</kbd>+<kbd>ALT</kbd>+<kbd>2</kbd>
+              </button>
+            </div>
+
+            <div class="press-main">
+              <h2 class="press-title">ENHANCED.</h2>
+              <div class="press-card press-card--dark-border">
+                <span class="press-card__label">OUTPUT</span>
+                <p class="press-output cipher-text" id="sheet-2-code" data-cipher="Refactor retry logic in ./src/net/retry.ts with capped exponential backoff, jitter, 429 handling, and unit tests.">Refactor retry logic in ./src/net/retry.ts with capped exponential backoff, jitter, 429 handling, and unit tests.</p>
+              </div>
+            </div>
+
+            <div class="press-bottom">
+              <span class="press-note">Sharpens intent. Locks constraints.</span>
+              <span class="mono-tag" aria-hidden="true">SHEET 02 / 03</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Sheet 03: Pitch Carbon Ink -->
+      <div class="press-slot" data-sheet="3">
+        <article class="press-sheet press-sheet--carbon" id="sheet-3" data-polarity="dark">
+          <div class="press-ghost-num" aria-hidden="true">03</div>
+          <div class="press-sheet__inner">
+            <div class="press-top">
+              <span class="mono-tag mono-tag--yellow">03 // JSON</span>
+              <button type="button" class="keycap-pill keycap-pill--yellow" data-rescramble="sheet-3-code" title="Replay cipher decode">
+                <kbd>CTRL</kbd>+<kbd>ALT</kbd>+<kbd>3</kbd>
+              </button>
+            </div>
+
+            <div class="press-main">
+              <h2 class="press-title press-title--yellow">JSON.</h2>
+              <div class="press-card press-card--carbon">
+                <span class="press-card__label">PAYLOAD</span>
+                <pre class="press-json cipher-text" id="sheet-3-code" data-cipher='{
+  "goal": "capped_exponential_backoff",
+  "file": "./src/net/retry.ts",
+  "rules": ["max_3_retries", "jitter", "code_untouched"]
+}'>{
+  "goal": "capped_exponential_backoff",
+  "file": "./src/net/retry.ts",
+  "rules": ["max_3_retries", "jitter", "code_untouched"]
+}</pre>
+              </div>
+            </div>
+
+            <div class="press-bottom">
+              <span class="press-note">Agent-ready payload. Zero friction.</span>
+              <span class="mono-tag mono-tag--yellow" aria-hidden="true">SHEET 03 / 03</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         ACT 4 — MECHANICAL SWITCHBOARD (PITCH CARBON)
+         ================================================================ -->
+    <section class="act act-switchboard" id="act-4" data-act="4" data-polarity="dark" aria-labelledby="switchboard-title">
+      <div class="switchboard-wrap">
+        <div class="switchboard-head">
+          <span class="mono-tag mono-tag--yellow">04 // MECHANICAL SWITCHBOARD</span>
+          <h2 class="switchboard-title" id="switchboard-title">TWO SHORTCUTS.</h2>
+          <p class="switchboard-hint">Press either slab to fire the press.</p>
+        </div>
+
+        <div class="slab-grid">
+          <!-- Keycap Slab 1: CTRL + WIN -->
+          <div class="slab-focus-frame">
+            <button type="button" class="keycap-slab keycap-slab--voice" id="slab-voice" data-shock="red">
+              <span class="slab-top">
+                <span class="slab-indicator">
+                  <svg class="rec-svg" width="44" height="24" viewBox="0 0 44 24" aria-hidden="true">
+                    <circle class="rec-svg__dot" cx="8" cy="12" r="5" fill="#FF2442" />
+                    <rect class="eq-bar eq-bar--1" x="18" y="8" width="3" height="8" rx="1.5" fill="#FF2442" />
+                    <rect class="eq-bar eq-bar--2" x="24" y="4" width="3" height="16" rx="1.5" fill="#FF2442" />
+                    <rect class="eq-bar eq-bar--3" x="30" y="6" width="3" height="12" rx="1.5" fill="#FF2442" />
+                    <rect class="eq-bar eq-bar--4" x="36" y="9" width="3" height="6" rx="1.5" fill="#FF2442" />
+                  </svg>
+                  <span class="mono-tag mono-tag--red">PUSH TO TALK</span>
+                </span>
+                <span class="slab-index" aria-hidden="true">A // 01</span>
+              </span>
+              <span class="slab-keys">
+                <kbd>CTRL</kbd><span class="slab-plus">+</span><kbd>WIN</kbd>
+              </span>
+              <span class="slab-caption">HOLD. TALK. RELEASE.</span>
+            </button>
+          </div>
+
+          <!-- Keycap Slab 2: CTRL + ALT + SPACE -->
+          <div class="slab-focus-frame">
+            <button type="button" class="keycap-slab keycap-slab--select" id="slab-select" data-shock="yellow">
+              <span class="slab-top">
+                <span class="slab-indicator">
+                  <svg class="anvil-svg" width="28" height="24" viewBox="0 0 28 24" aria-hidden="true">
+                    <path d="M2 5H26V9H21L19 15H24V19H4V15H9L7 9H2V5Z" fill="#F5E600" />
+                    <rect x="11" y="1" width="6" height="2" fill="#F5E600" />
+                  </svg>
+                  <span class="mono-tag mono-tag--yellow">REFINE SELECTION</span>
+                </span>
+                <span class="slab-index" aria-hidden="true">B // 02</span>
+              </span>
+              <span class="slab-keys">
+                <kbd>CTRL</kbd><span class="slab-plus">+</span><kbd>ALT</kbd><span class="slab-plus">+</span><kbd>SPACE</kbd>
+              </span>
+              <span class="slab-caption">HIGHLIGHT. HIT. DONE.</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Interactive Cipher Readout -->
+        <div class="switchboard-deck" aria-live="polite">
+          <div class="deck-tabs" role="tablist" aria-label="Prompt transformation stages">
+            <button type="button" class="deck-tab is-active" role="tab" aria-selected="true" data-stage="0">RAW</button>
+            <button type="button" class="deck-tab" role="tab" aria-selected="false" data-stage="1">CLEAN</button>
+            <button type="button" class="deck-tab" role="tab" aria-selected="false" data-stage="2">ENHANCED</button>
+            <button type="button" class="deck-tab" role="tab" aria-selected="false" data-stage="3">JSON</button>
+          </div>
+          <div class="deck-screen">
+            <div class="deck-meta">
+              <span class="deck-stage-label" id="deck-stage-label">STAGE 00 // RAW INPUT</span>
+              <span class="deck-path-badge">./src/net/retry.ts</span>
+            </div>
+            <pre class="deck-output" id="deck-output">uhh make the retry loop in ./src/net/retry.ts stop hammering the api on 429s</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================
+         ACT 5 — EXPANDING GEOMETRIC 'A' APERTURE FINALE (SIGNAL YELLOW)
+         ================================================================ -->
+    <section class="act act-finale" id="act-5" data-act="5" data-polarity="yellow" aria-labelledby="finale-title">
+      <div class="finale-sticky">
+        <!-- Electric Signal Yellow Poster Surface -->
+        <div class="finale-surface">
+          <div class="finale-top">
+            <span class="mono-tag">05 // SIGNAL PRESS</span>
+            <span class="mono-tag">WINDOWS 10 / 11</span>
+          </div>
+
+          <div class="finale-center">
+            <h2 class="finale-wordmark" id="finale-title">AFFINER</h2>
+            <p class="finale-tagline">FREE · OPEN SOURCE · WINDOWS TRAY</p>
+            <a class="btn-brutal btn-brutal--finale" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
+              <span>GET ON GITHUB</span>
+              <span aria-hidden="true">↗</span>
+            </a>
+          </div>
+
+          <footer class="finale-footer">
+            <span class="mono-tag">ZERO TELEMETRY · LOCAL TRAY</span>
+            <a class="footer-link" href="../index.html">All 5 designs</a>
+          </footer>
+        </div>
+
+        <!-- Expanding Pitch Carbon 'A' Aperture Shutter -->
+        <div class="aperture-shutter" id="aperture-shutter" aria-hidden="true">
+          <svg class="aperture-svg" width="1000" height="1000" viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">
+            <path
+              fill="#0A0A0C"
+              fill-rule="evenodd"
+              d="M -2500 -2500 H 3500 V 3500 H -2500 Z
+                 M 500 140 L 760 700 H 632 L 574 565 H 426 L 368 700 H 240 Z
+                 M 500 285 L 444 435 H 556 Z"
+            />
+          </svg>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>

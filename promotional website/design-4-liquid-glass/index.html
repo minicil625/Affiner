@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Affiner — Liquid Glass · Rough speech. Liquid clarity.</title>
+  <meta name="description" content="Affiner turns voice dictation or highlighted text into crisp, enhanced, or JSON prompts right at your Windows cursor." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237cc4ff'/%3E%3Cstop offset='1' stop-color='%2334d399'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='18' fill='%23eef4fb'/%3E%3Cpath d='M32 10L52 50H42L32 30L22 50H12L32 10Z' fill='%230f172a'/%3E%3Crect x='25' y='40' width='14' height='5.5' rx='2.75' fill='url(%23g)'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Full-viewport 60fps Procedural Fluid Light & Liquid Caustic Canvas -->
+  <div class="liquid-backdrop" aria-hidden="true">
+    <canvas id="liquid-canvas" class="liquid-canvas"></canvas>
+    <div class="liquid-sheen"></div>
+  </div>
+
+  <!-- Native Scroll Progress Hairline -->
+  <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
+
+  <!-- Floating Liquid Glass Header Capsule -->
+  <header class="glass-header" id="glass-header">
+    <div class="glass-header__pill">
+      <a class="brand" href="#hero" aria-label="Affiner Home">
+        <svg width="22" height="22" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+          <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="currentColor" />
+          <rect x="47" y="75" width="26" height="10" rx="5" fill="#0ea5e9" />
+        </svg>
+        <span>Affiner</span>
+      </a>
+
+      <nav class="glass-nav" aria-label="Primary">
+        <a href="#lens">Refract</a>
+        <a href="#modes">Modes</a>
+        <a href="#shortcuts">Triggers</a>
+      </nav>
+
+      <div class="header-actions">
+        <button type="button" class="glass-chip-btn" id="motion-toggle">Pause motion</button>
+        <a class="obsidian-pill" href="#finale">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- =========================================================
+         ACT 1 — HERO: MOLTEN GLASS DROPLETS TO CRYSTAL CLARITY
+         ========================================================= -->
+    <section class="act act--hero" id="hero">
+      <div class="hero-sticky">
+        <div class="hero-stage" id="hero-stage">
+          <!-- Compact Gooey SVG Liquid Droplets merging into one pure drop -->
+          <div class="droplet-pill glass-surface" aria-hidden="true">
+            <svg class="goo-svg" viewBox="0 0 260 64" fill="none">
+              <defs>
+                <filter id="liquid-goo" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
+                  <feGaussianBlur in="SourceGraphic" stdDeviation="6.5" result="blur" />
+                  <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 20 -8" result="goo" />
+                  <feComposite in="SourceGraphic" in2="goo" operator="atop" />
+                </filter>
+                <linearGradient id="drop-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#38bdf8" />
+                  <stop offset="55%" stop-color="#2dd4bf" />
+                  <stop offset="100%" stop-color="#0284c7" />
+                </linearGradient>
+              </defs>
+              <g filter="url(#liquid-goo)">
+                <circle class="goo-drop goo-drop--1" cx="76" cy="32" r="11" fill="url(#drop-grad)" />
+                <circle class="goo-drop goo-drop--2" cx="130" cy="32" r="15" fill="url(#drop-grad)" />
+                <circle class="goo-drop goo-drop--3" cx="184" cy="32" r="11" fill="url(#drop-grad)" />
+              </g>
+              <circle cx="125" cy="26" r="3.5" fill="rgba(255,255,255,0.85)" />
+            </svg>
+            <span class="droplet-label">Windows &middot; Free &middot; Open Source</span>
+          </div>
+
+          <h1 class="hero-title">
+            Rough speech.<br />
+            <span class="glass-ink">Liquid clarity.</span>
+          </h1>
+
+          <p class="hero-sub">Speak or highlight anywhere. Clean prompt at your cursor.</p>
+
+          <div class="hero-ctas">
+            <a class="btn-obsidian" href="#finale">Download for Windows</a>
+            <a class="btn-glass glass-surface" href="#lens">Scroll to refract &darr;</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT 2 — PINNED SCROLL-SCRUBBED LIQUID MAGNIFYING LENS
+         Scrolling slides a convex liquid-glass lens across raw text
+         ========================================================= -->
+    <section class="act act--lens" id="lens" aria-label="Liquid glass refinement lens">
+      <div class="lens-sticky">
+        <div class="lens-meta">
+          <span class="lens-step" id="lens-step">01 &middot; RAW INPUT</span>
+          <div class="lens-pills" aria-hidden="true">
+            <span class="step-dot is-active" data-step="0">Capture</span>
+            <span class="step-dot" data-step="1">Refract</span>
+            <span class="step-dot" data-step="2">Pasted</span>
+          </div>
+        </div>
+
+        <div class="refract-stage" id="refract-stage">
+          <!-- Base frosted plane: Raw chaotic speech -->
+          <div class="refract-plane refract-plane--raw glass-surface">
+            <span class="plane-badge">Raw thought</span>
+            <p class="plane-text plane-text--raw">
+              <span class="filler">uhh</span> fix <span class="typo">teh</span> auth bug in <span class="spoken-code">app dot py</span> <span class="filler">wait</span> add google
+            </p>
+          </div>
+
+          <!-- Crystal-clear plane revealed smoothly behind the sliding Liquid Glass Lens -->
+          <div class="refract-plane refract-plane--sharp glass-surface glass-surface--clear" id="refract-sharp">
+            <span class="plane-badge plane-badge--sharp">Refracted sharp</span>
+            <p class="plane-text plane-text--sharp">
+              Fix the auth bug in <span class="crystal-chip">app.py</span> and add Google OAuth.
+            </p>
+          </div>
+
+          <!-- Sliding Convex Liquid Glass Optical Bar -->
+          <div class="liquid-bar" id="liquid-bar" aria-hidden="true">
+            <div class="liquid-bar__lens">
+              <div class="liquid-bar__glint"></div>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path d="M5.5 4.5L2.5 8L5.5 11.5M10.5 4.5L13.5 8L10.5 11.5" stroke="#0f172a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <p class="lens-footnote">Code &amp; paths stay sealed inside crystal tokens.</p>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT 3 — FLUID-MORPHING LIQUID GLASS MODE CHAMBER
+         One continuous sculpted glass vessel morphing Clean -> Enhanced -> JSON
+         ========================================================= -->
+    <section class="act act--modes" id="modes" aria-label="Three output modes">
+      <div class="modes-sticky">
+        <div class="modes-top">
+          <div class="glass-seg-control glass-surface" role="tablist" aria-label="Output modes">
+            <div class="seg-thumb" id="seg-thumb" aria-hidden="true"></div>
+            <button type="button" class="seg-btn is-active" data-mode="0" role="tab" aria-selected="true">Clean</button>
+            <button type="button" class="seg-btn" data-mode="1" role="tab" aria-selected="false">Enhanced</button>
+            <button type="button" class="seg-btn" data-mode="2" role="tab" aria-selected="false">JSON</button>
+          </div>
+        </div>
+
+        <!-- Single Morphing Liquid Glass Vessel -->
+        <div class="mode-vessel glass-surface" id="mode-vessel" data-tint="0">
+          <div class="vessel-specular" id="vessel-specular" aria-hidden="true"></div>
+
+          <div class="vessel-head">
+            <span class="vessel-index" id="vessel-index">01 &middot; CLEAN</span>
+            <span class="vessel-kbd"><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd id="vessel-key">1</kbd></span>
+          </div>
+
+          <div class="vessel-slides">
+            <article class="vessel-slide is-active" data-vslide="0">
+              <p class="vessel-quote">Fix the auth bug in <span class="crystal-chip">app.py</span>.</p>
+              <svg class="vessel-wave" viewBox="0 0 420 44" fill="none" aria-hidden="true">
+                <line x1="12" y1="22" x2="408" y2="22" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-opacity="0.45" />
+                <circle cx="210" cy="22" r="5" fill="#0ea5e9" />
+              </svg>
+            </article>
+
+            <article class="vessel-slide" data-vslide="1">
+              <p class="vessel-quote">Resolve token refresh errors in <span class="crystal-chip">app.py</span> with Google OAuth and input validation.</p>
+              <svg class="vessel-wave" viewBox="0 0 420 44" fill="none" aria-hidden="true">
+                <path d="M12 22 C 90 6, 150 38, 210 22 S 330 6, 408 22" stroke="#0d9488" stroke-width="2" stroke-linecap="round" stroke-opacity="0.55" />
+                <circle cx="140" cy="22" r="4" fill="#14b8a6" />
+                <circle cx="280" cy="22" r="4" fill="#0ea5e9" />
+              </svg>
+            </article>
+
+            <article class="vessel-slide" data-vslide="2">
+              <pre class="vessel-json"><code>{
+  "goal": "Fix auth refresh",
+  "file": "app.py",
+  "auth": "Google OAuth"
+}</code></pre>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT 4 — INTERACTIVE CONVEX LIQUID GLASS KEYCAPS
+         Tap either keycap to send a liquid ripple & morph text live
+         ========================================================= -->
+    <section class="act act--triggers" id="shortcuts" aria-label="Interactive shortcuts">
+      <div class="triggers-inner">
+        <h2 class="section-heading">Two gestures.<br /><span class="glass-ink">Zero friction.</span></h2>
+
+        <div class="glass-keys-grid">
+          <button type="button" class="liquid-keycap glass-surface" id="btn-voice">
+            <span class="lk-tag">Hold to speak</span>
+            <span class="lk-combo"><kbd>Ctrl</kbd><span>+</span><kbd>Win</kbd></span>
+          </button>
+
+          <button type="button" class="liquid-keycap glass-surface" id="btn-select">
+            <span class="lk-tag">Refine selection</span>
+            <span class="lk-combo"><kbd>Ctrl</kbd><span>+</span><kbd>Alt</kbd><span>+</span><kbd>Space</kbd></span>
+          </button>
+        </div>
+
+        <div class="live-drop glass-surface" aria-live="polite">
+          <span class="live-badge" id="live-badge">RAW</span>
+          <p class="live-text" id="live-text">“uhh make a login page in app dot py”</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         ACT 5 — CRYSTAL PORTAL FINALE
+         ========================================================= -->
+    <section class="act act--finale" id="finale">
+      <div class="finale-sticky">
+        <div class="portal-ring glass-surface" id="portal-ring" aria-hidden="true"></div>
+        <div class="finale-inner" id="finale-inner">
+          <div class="finale-drop glass-surface" aria-hidden="true">
+            <svg width="44" height="44" viewBox="0 0 120 120" fill="none">
+              <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="#0f172a" />
+              <rect x="47" y="75" width="26" height="10" rx="5" fill="#0ea5e9" />
+            </svg>
+          </div>
+          <h2 class="finale-wordmark">Affiner</h2>
+          <p class="finale-sub">Free &middot; Open Source &middot; Windows</p>
+          <a class="btn-obsidian" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
+            Get on GitHub &#8599;
+          </a>
+          <a class="finale-back" href="../index.html">All 5 designs</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="./script.js"></script>
+</body>
+</html>

@@ -1,0 +1,1528 @@
+/* ==========================================================================
+   AFFINER — DESIGN 5: SIGNAL PRESS
+   Neo-Brutalist Swiss Kinetic Poster & Living Halftone Matrix
+   Zero external CDNs. Local bundled fonts only. Compositor-safe scroll motion.
+   ========================================================================== */
+
+@font-face {
+  font-family: "Inter";
+  src: url("../assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Display";
+  src: url("../assets/fonts/InterDisplay-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Display";
+  src: url("../assets/fonts/InterDisplay-ExtraBold.woff2") format("woff2");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "EB Garamond";
+  src: url("../assets/fonts/EBGaramond-MediumItalic.woff2") format("woff2");
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --chalk: #F5F5F0;
+  --carbon: #0A0A0C;
+  --yellow: #F5E600;
+  --red: #FF2442;
+  --graphite: #6E6E75;
+  --line-dark: rgba(10, 10, 12, 0.16);
+  --line-light: rgba(245, 245, 240, 0.18);
+
+  --font-display: "Inter Display", "Inter", system-ui, -apple-system, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, sans-serif;
+  --font-serif: "EB Garamond", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --ease-snap: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: linear(
+    0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%, 1.017,
+    1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%,
+    1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%,
+    0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+  );
+
+  --bar-h: 56px;
+  --pad-x: clamp(16px, 3.2vw, 44px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--chalk);
+  color: var(--carbon);
+  font-family: var(--font-body);
+  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  background: var(--chalk);
+  color: var(--carbon);
+  overflow-x: clip;
+}
+
+/* Accessibility utilities */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 120;
+  padding: 10px 16px;
+  background: var(--yellow);
+  color: var(--carbon);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 2px solid var(--carbon);
+  transform: translateY(-160%);
+  transition: transform 160ms var(--ease-snap);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 3px solid var(--red);
+  outline-offset: 2px;
+}
+
+:focus-visible {
+  outline: 3px solid var(--red);
+  outline-offset: 3px;
+}
+
+/* ==========================================================================
+   LIVING HALFTONE & PUNCTUATION-MATRIX CANVAS
+   ========================================================================== */
+#signal-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 35;
+  pointer-events: none;
+  display: block;
+}
+
+/* ==========================================================================
+   FLOATING SWISS INDEX CHROME
+   ========================================================================== */
+.swiss-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--bar-h);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 var(--pad-x);
+  border-bottom: 1.5px solid var(--line-dark);
+  background: rgba(245, 245, 240, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--carbon);
+  transition: background-color 220ms ease, color 220ms ease, border-color 220ms ease;
+}
+
+.swiss-bar[data-polarity="dark"] {
+  background: rgba(10, 10, 12, 0.84);
+  color: var(--chalk);
+  border-bottom-color: var(--line-light);
+}
+
+.swiss-bar[data-polarity="yellow"] {
+  background: rgba(245, 230, 0, 0.9);
+  color: var(--carbon);
+  border-bottom-color: rgba(10, 10, 12, 0.22);
+}
+
+.swiss-bar__left,
+.swiss-bar__center,
+.swiss-bar__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--red);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.motion-paused) .rec-dot {
+    animation: rec-pulse 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes rec-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.72); opacity: 0.5; }
+}
+
+.brand-meta {
+  opacity: 0.56;
+}
+
+.swiss-bar__center {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.progress-rail {
+  width: 84px;
+  height: 3px;
+  background: currentColor;
+  opacity: 0.22;
+  position: relative;
+  overflow: clip;
+  display: block;
+}
+
+.progress-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--red);
+  transform-origin: left center;
+  transform: scaleX(var(--scroll-progress, 0));
+}
+
+.motion-btn {
+  appearance: none;
+  background: transparent;
+  color: inherit;
+  border: 1.5px solid currentColor;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.motion-btn:hover {
+  background: var(--yellow);
+  color: var(--carbon);
+  border-color: var(--carbon);
+}
+
+.cta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  background: var(--carbon);
+  color: var(--yellow);
+  border: 1.5px solid var(--carbon);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 180ms var(--ease-snap), background-color 140ms ease, color 140ms ease;
+}
+
+.swiss-bar[data-polarity="dark"] .cta-pill {
+  background: var(--yellow);
+  color: var(--carbon);
+  border-color: var(--yellow);
+}
+
+.cta-pill:hover {
+  transform: translateY(-1px);
+  background: var(--red);
+  color: var(--chalk);
+  border-color: var(--red);
+}
+
+/* Shared Mono Tags & Brutalist Buttons */
+.mono-tag {
+  font-family: var(--font-mono);
+  font-size: clamp(10px, 1.1vw, 12px);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.mono-tag--yellow {
+  color: var(--yellow);
+}
+
+.mono-tag--red {
+  color: var(--red);
+}
+
+.btn-brutal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 15px 24px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-decoration: none;
+  border: 2px solid var(--carbon);
+  cursor: pointer;
+  transition: transform 220ms var(--ease-snap), background-color 150ms ease, color 150ms ease;
+  transition-timing-function: var(--ease-spring), ease, ease;
+}
+
+.btn-brutal--ink {
+  background: var(--carbon);
+  color: var(--yellow);
+  box-shadow: 4px 4px 0 var(--yellow);
+}
+
+.btn-brutal--ink:hover {
+  transform: translate(-2px, -2px);
+  background: var(--yellow);
+  color: var(--carbon);
+  box-shadow: 6px 6px 0 var(--carbon);
+}
+
+.btn-brutal--ghost {
+  background: var(--chalk);
+  color: var(--carbon);
+}
+
+.btn-brutal--ghost:hover {
+  transform: translateY(-2px);
+  background: var(--carbon);
+  color: var(--chalk);
+}
+
+.btn-brutal--finale {
+  background: var(--carbon);
+  color: var(--yellow);
+  padding: 18px 34px;
+  font-size: 15px;
+  border: 3px solid var(--carbon);
+  box-shadow: 6px 6px 0 rgba(10, 10, 12, 0.28);
+}
+
+.btn-brutal--finale:hover {
+  transform: translate(-3px, -3px);
+  background: var(--chalk);
+  color: var(--carbon);
+  box-shadow: 9px 9px 0 var(--carbon);
+}
+
+/* ==========================================================================
+   ACT 1 — COLOSSAL KINETIC POSTER (CHALK WHITE)
+   ========================================================================== */
+.act {
+  position: relative;
+}
+
+.act-hero {
+  height: 145svh;
+  background: var(--chalk);
+  color: var(--carbon);
+}
+
+.act-hero__sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  padding: calc(var(--bar-h) + 18px) var(--pad-x) clamp(18px, 3vh, 32px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: clip;
+}
+
+.hero-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid var(--carbon);
+  position: relative;
+  z-index: 2;
+}
+
+.hero-poster {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 2;
+  padding: 8px 0;
+}
+
+.poster-headline {
+  margin: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(2px, 0.5vh, 6px);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(3.1rem, min(14.5vw, 15.6svh), 11.5rem);
+  line-height: 0.84;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+}
+
+.poster-row {
+  display: flex;
+  align-items: baseline;
+  will-change: transform;
+}
+
+.poster-row--left {
+  justify-content: flex-start;
+  transform: translate3d(calc(var(--hero-p, 0) * -9vw), 0, 0);
+}
+
+.poster-row--right {
+  justify-content: flex-end;
+  transform: translate3d(calc(var(--hero-p, 0) * 9vw), 0, 0);
+}
+
+.poster-slash {
+  color: var(--red);
+  margin-left: 0.08em;
+  font-weight: 700;
+}
+
+.poster-serif {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 500;
+  text-transform: lowercase;
+  font-size: 1.06em;
+  letter-spacing: -0.03em;
+  line-height: 0.82;
+  padding-right: 0.04em;
+}
+
+.marker-wipe {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.06em;
+}
+
+.marker-wipe__bg {
+  position: absolute;
+  inset: 4% -2% 4% -2%;
+  background: var(--yellow);
+  z-index: -1;
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.motion-paused) .marker-wipe__bg {
+    animation: marker-slash 760ms var(--ease-snap) 120ms both;
+  }
+}
+
+@keyframes marker-slash {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.poster-dot {
+  color: var(--red);
+}
+
+.hero-bottom-strip {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 16px;
+  border-top: 2px solid var(--carbon);
+  position: relative;
+  z-index: 2;
+}
+
+.hero-sub {
+  margin: 0;
+  max-width: 34ch;
+  font-size: clamp(15px, 1.8vw, 21px);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* ==========================================================================
+   ACT 2 — DIAGONAL GUILLOTINE POLARITY FLIP
+   ========================================================================== */
+.act-guillotine {
+  height: 230svh;
+  background: var(--chalk);
+}
+
+.guillotine-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  background: var(--chalk);
+}
+
+.guillotine-layer {
+  position: absolute;
+  inset: 0;
+  padding: calc(var(--bar-h) + 20px) var(--pad-x) clamp(20px, 3.5vh, 36px);
+  display: flex;
+  flex-direction: column;
+}
+
+.guillotine-layer--before {
+  background: var(--chalk);
+  color: var(--carbon);
+  z-index: 2;
+}
+
+.guillotine-layer--after {
+  background: var(--carbon);
+  color: var(--chalk);
+  z-index: 4;
+  /* Scrubbed polygon controlled by --cut (0 = hidden bottom-right, 1 = 100% full screen) */
+  clip-path: polygon(
+    calc(105% - var(--cut, 0) * 210%) 100%,
+    100% calc(105% - var(--cut, 0) * 210%),
+    100% 100%
+  );
+  will-change: clip-path;
+}
+
+/* Glowing Signal Yellow guillotine cut blade riding the exact diagonal */
+.guillotine-blade {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: var(--yellow);
+  clip-path: polygon(
+    calc(105% - var(--cut, 0) * 210% - 1%) 100%,
+    100% calc(105% - var(--cut, 0) * 210% - 1%),
+    100% calc(105% - var(--cut, 0) * 210% + 1%),
+    calc(105% - var(--cut, 0) * 210% + 1%) 100%
+  );
+  opacity: var(--blade-op, 0);
+}
+
+.stage-grid {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+}
+
+.stage-header,
+.stage-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.stage-header {
+  border-bottom: 2px solid currentColor;
+}
+
+.stage-footer {
+  border-top: 2px solid currentColor;
+}
+
+.stage-kicker {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(14px, 3vw, 34px);
+  letter-spacing: -0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.stage-kicker--yellow {
+  color: var(--yellow);
+}
+
+/* Tangled spoken sentence chips (Before layer) */
+.ramble-field {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(18px, 3vh, 30px);
+}
+
+.ramble-chip {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: clamp(20px, 3.6vw, 44px);
+  line-height: 1.05;
+  color: var(--carbon);
+  background: rgba(10, 10, 12, 0.06);
+  border: 1.5px dashed rgba(10, 10, 12, 0.35);
+  padding: 8px 18px;
+  max-width: 90%;
+}
+
+.ramble-chip--1 { transform: translate3d(-14%, -36px, 0) rotate(-4.5deg); }
+.ramble-chip--2 { transform: translate3d(18%, -44px, 0) rotate(3.2deg); margin-bottom: clamp(72px, 12svh, 118px); }
+.ramble-chip--3 { transform: translate3d(-16%, 22px, 0) rotate(-3deg); }
+.ramble-chip--4 { transform: translate3d(14%, 14px, 0) rotate(4.2deg); }
+
+/* Rigid Swiss Alignment Rails (After layer) */
+.signal-rails {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(16px, 2.8vh, 28px);
+  max-width: 980px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.signal-rail {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1.5px solid rgba(245, 230, 0, 0.35);
+  border-bottom: 1.5px solid rgba(245, 230, 0, 0.35);
+}
+
+.signal-rail--spacer {
+  min-height: clamp(124px, 18svh, 158px);
+  border-style: dashed;
+  border-color: rgba(245, 230, 0, 0.25);
+}
+
+.rail-guide-line {
+  display: block;
+  height: 1px;
+  background: repeating-linear-gradient(90deg, var(--yellow) 0 8px, transparent 8px 16px);
+  opacity: 0.45;
+}
+
+.rail-index {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--yellow);
+}
+
+.rail-text {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: clamp(20px, 3.1vw, 40px);
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  color: var(--chalk);
+}
+
+/* Immovable Yellow Industrial Clamp */
+.code-clamp-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  padding: calc(var(--bar-h) + 20px) var(--pad-x) clamp(20px, 3.5vh, 36px);
+}
+
+.code-clamp {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: clamp(14px, 2.2vw, 22px) clamp(20px, 4vw, 44px);
+  background: var(--yellow);
+  color: var(--carbon);
+  border: 3px solid var(--carbon);
+  box-shadow: 0 0 0 3px var(--yellow), 10px 10px 0 rgba(10, 10, 12, 0.45);
+  max-width: 100%;
+}
+
+.clamp-bolt {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  background: var(--carbon);
+}
+
+.clamp-bolt--tl { top: 6px; left: 6px; }
+.clamp-bolt--tr { top: 6px; right: 6px; }
+.clamp-bolt--bl { bottom: 6px; left: 6px; }
+.clamp-bolt--br { bottom: 6px; right: 6px; }
+
+.clamp-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  background: var(--carbon);
+  color: var(--yellow);
+  padding: 3px 9px;
+}
+
+.clamp-path {
+  font-family: var(--font-mono);
+  font-size: clamp(16px, 2.7vw, 32px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
+   ACT 3 — 3-SHEET PRESS STACK (300SVH STICKY-STACKED 3D PEELING SHEETS)
+   ========================================================================== */
+.act-press {
+  position: relative;
+  background: var(--carbon);
+}
+
+.press-slot {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  perspective: 1100px;
+}
+
+.press-slot:nth-child(1) { z-index: 2; }
+.press-slot:nth-child(2) { z-index: 3; }
+.press-slot:nth-child(3) { z-index: 4; }
+
+.press-sheet {
+  position: relative;
+  height: 100%;
+  overflow: clip;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--bar-h) + 20px) var(--pad-x) clamp(20px, 3.5vh, 36px);
+  border-top: 3px solid var(--carbon);
+  transform-origin: center top;
+  transform: scale(var(--peel-scale, 1)) rotateX(var(--peel-rot, 0deg)) translateY(var(--peel-y, 0%));
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.press-sheet--white {
+  background: var(--chalk);
+  color: var(--carbon);
+  z-index: 2;
+}
+
+.press-sheet--yellow {
+  background: var(--yellow);
+  color: var(--carbon);
+  z-index: 3;
+  box-shadow: 0 -24px 60px rgba(10, 10, 12, 0.24);
+}
+
+.press-sheet--carbon {
+  background: var(--carbon);
+  color: var(--chalk);
+  border-top-color: var(--yellow);
+  z-index: 4;
+  box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.45);
+}
+
+/* Giant 24vw counter-scrolling numerals */
+.press-ghost-num {
+  position: absolute;
+  right: -2vw;
+  top: 50%;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(11rem, 28vw, 26rem);
+  line-height: 0.8;
+  letter-spacing: -0.06em;
+  opacity: 0.08;
+  pointer-events: none;
+  user-select: none;
+  transform: translate3d(calc(var(--num-shift, 0) * -14vw), -50%, 0);
+  will-change: transform;
+}
+
+.press-sheet--carbon .press-ghost-num {
+  color: var(--yellow);
+  opacity: 0.1;
+}
+
+.press-sheet__inner {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  max-width: 1180px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.press-top,
+.press-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.press-top {
+  border-bottom: 2px solid currentColor;
+}
+
+.press-bottom {
+  border-top: 2px solid currentColor;
+}
+
+.keycap-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  background: var(--carbon);
+  color: var(--chalk);
+  border: 2px solid var(--carbon);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-snap), background-color 140ms ease;
+}
+
+.keycap-pill:hover {
+  transform: translateY(-2px);
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--chalk);
+}
+
+.keycap-pill--dark {
+  background: var(--carbon);
+  color: var(--yellow);
+}
+
+.keycap-pill--yellow {
+  background: var(--yellow);
+  color: var(--carbon);
+  border-color: var(--yellow);
+}
+
+.keycap-pill kbd {
+  font-family: inherit;
+}
+
+.press-main {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(18px, 3vh, 30px);
+  margin: auto 0;
+}
+
+.press-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(3rem, 11vw, 8.8rem);
+  line-height: 0.88;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+}
+
+.press-title--yellow {
+  color: var(--yellow);
+}
+
+.press-card {
+  max-width: 780px;
+  padding: clamp(16px, 2.6vw, 28px);
+  border: 2.5px solid var(--carbon);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 6px 6px 0 var(--carbon);
+}
+
+.press-card--dark-border {
+  background: rgba(245, 245, 240, 0.75);
+}
+
+.press-card--carbon {
+  background: #131317;
+  border-color: var(--yellow);
+  box-shadow: 6px 6px 0 var(--yellow);
+}
+
+.press-card__label {
+  display: inline-block;
+  margin-bottom: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  opacity: 0.65;
+}
+
+.press-output {
+  margin: 0;
+  font-family: var(--font-body);
+  font-weight: 600;
+  font-size: clamp(18px, 2.4vw, 28px);
+  line-height: 1.28;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.press-json {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: clamp(12.5px, 1.45vw, 17px);
+  line-height: 1.5;
+  color: var(--yellow);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.press-note {
+  font-size: clamp(14px, 1.6vw, 18px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* ==========================================================================
+   ACT 4 — MECHANICAL SWITCHBOARD (PITCH CARBON)
+   ========================================================================== */
+.act-switchboard {
+  min-height: 100svh;
+  background: var(--carbon);
+  color: var(--chalk);
+  padding: calc(var(--bar-h) + 34px) var(--pad-x) clamp(48px, 7vh, 88px);
+  display: flex;
+  align-items: center;
+  border-top: 2px solid var(--line-light);
+}
+
+.switchboard-wrap {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1140px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(22px, 3.6vh, 36px);
+}
+
+.switchboard-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.switchboard-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(2.6rem, 7.8vw, 6.2rem);
+  line-height: 0.9;
+  letter-spacing: -0.05em;
+  text-transform: uppercase;
+}
+
+.switchboard-hint {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: rgba(245, 245, 240, 0.72);
+}
+
+.slab-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 2.4vw, 28px);
+}
+
+.slab-focus-frame {
+  display: flex;
+}
+
+.keycap-slab {
+  appearance: none;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(18px, 3vh, 30px);
+  padding: clamp(18px, 2.6vw, 30px);
+  background: #141419;
+  color: var(--chalk);
+  border: 2.5px solid rgba(245, 245, 240, 0.35);
+  border-bottom-width: 9px;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--ease-snap),
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.keycap-slab--voice {
+  border-color: var(--red);
+  box-shadow: 0 10px 0 rgba(255, 36, 66, 0.24);
+}
+
+.keycap-slab--select {
+  border-color: var(--yellow);
+  box-shadow: 0 10px 0 rgba(245, 230, 0, 0.2);
+}
+
+.keycap-slab:hover {
+  transform: translateY(-3px);
+  background: #1b1b22;
+}
+
+.keycap-slab:active,
+.keycap-slab.is-pressed {
+  transform: translateY(5px);
+}
+
+.slab-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.slab-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.slab-index {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.55;
+}
+
+.slab-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: clamp(18px, 2.5vw, 30px);
+}
+
+.slab-keys kbd {
+  display: inline-block;
+  padding: 6px 12px;
+  background: var(--carbon);
+  border: 2px solid currentColor;
+  font-family: inherit;
+  line-height: 1;
+}
+
+.keycap-slab--voice .slab-keys kbd {
+  color: var(--chalk);
+  border-color: var(--red);
+}
+
+.keycap-slab--select .slab-keys kbd {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+.slab-plus {
+  opacity: 0.5;
+}
+
+.slab-caption {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(16px, 2vw, 24px);
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+}
+
+/* Equalizer bars inside voice SVG */
+.eq-bar {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.motion-paused) .rec-svg__dot {
+    animation: rec-pulse 1.6s ease-in-out infinite;
+  }
+  body:not(.motion-paused) .eq-bar--1 { animation: eq-bob 1.1s ease-in-out infinite; }
+  body:not(.motion-paused) .eq-bar--2 { animation: eq-bob 0.85s ease-in-out 0.15s infinite; }
+  body:not(.motion-paused) .eq-bar--3 { animation: eq-bob 1.0s ease-in-out 0.3s infinite; }
+  body:not(.motion-paused) .eq-bar--4 { animation: eq-bob 1.2s ease-in-out 0.1s infinite; }
+}
+
+@keyframes eq-bob {
+  0%, 100% { transform: scaleY(0.55); }
+  50% { transform: scaleY(1.2); }
+}
+
+/* Live Interactive Readout Deck */
+.switchboard-deck {
+  border: 2px solid rgba(245, 245, 240, 0.25);
+  background: #101014;
+}
+
+.deck-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  border-bottom: 2px solid rgba(245, 245, 240, 0.2);
+}
+
+.deck-tab {
+  appearance: none;
+  flex: 1 1 80px;
+  padding: 12px 14px;
+  background: transparent;
+  color: rgba(245, 245, 240, 0.68);
+  border: 0;
+  border-right: 1px solid rgba(245, 245, 240, 0.14);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.deck-tab:last-child {
+  border-right: 0;
+}
+
+.deck-tab:hover {
+  color: var(--yellow);
+}
+
+.deck-tab.is-active {
+  background: var(--yellow);
+  color: var(--carbon);
+}
+
+.deck-screen {
+  padding: clamp(16px, 2.4vw, 26px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.deck-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.deck-stage-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--yellow);
+  letter-spacing: 0.1em;
+}
+
+.deck-path-badge {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 9px;
+  background: var(--yellow);
+  color: var(--carbon);
+}
+
+.deck-output {
+  margin: 0;
+  min-height: 4.5em;
+  font-family: var(--font-mono);
+  font-size: clamp(13px, 1.55vw, 17px);
+  line-height: 1.55;
+  color: var(--chalk);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
+   ACT 5 — EXPANDING GEOMETRIC 'A' APERTURE FINALE (ELECTRIC SIGNAL YELLOW)
+   ========================================================================== */
+.act-finale {
+  height: 175svh;
+  background: var(--carbon);
+}
+
+.finale-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: clip;
+  background: var(--yellow);
+}
+
+.finale-surface {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  background: var(--yellow);
+  color: var(--carbon);
+  padding: calc(var(--bar-h) + 20px) var(--pad-x) clamp(20px, 3vh, 32px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.finale-top,
+.finale-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.finale-top {
+  border-bottom: 2px solid var(--carbon);
+}
+
+.finale-footer {
+  border-top: 2px solid var(--carbon);
+}
+
+.finale-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: clamp(16px, 2.8vh, 28px);
+  margin: auto 0;
+}
+
+.finale-wordmark {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(3.6rem, 18.5vw, 15.5rem);
+  line-height: 0.84;
+  letter-spacing: -0.06em;
+  text-transform: uppercase;
+  color: var(--carbon);
+}
+
+.finale-tagline {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: clamp(12px, 1.4vw, 15px);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.footer-link {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--carbon);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 2px;
+}
+
+.footer-link:hover {
+  background: var(--carbon);
+  color: var(--yellow);
+  text-decoration: none;
+  padding: 2px 6px;
+  margin: -2px -6px;
+}
+
+/* Expanding Geometric 'A' Aperture Shutter */
+.aperture-shutter {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  opacity: var(--aperture-op, 1);
+  will-change: transform, opacity;
+}
+
+.aperture-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: 50% 50%;
+  transform: scale(var(--aperture-scale, 0.42));
+  will-change: transform;
+}
+
+/* ==========================================================================
+   NATIVE CSS SCROLL-DRIVEN ANIMATIONS (PROGRESSIVE ENHANCEMENT)
+   Always gated with BOTH animation-timeline AND animation-range,
+   and timeline properties declared AFTER animation shorthand.
+   ========================================================================== */
+@media (prefers-reduced-motion: no-preference) {
+  @supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
+    body:not(.motion-paused) .progress-fill {
+      animation: bar-progress linear both;
+      animation-timeline: scroll(root block);
+      animation-range: 0% 100%;
+    }
+  }
+}
+
+@keyframes bar-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* ==========================================================================
+   REDUCED MOTION & PAUSED MOTION — STATIC CLARITY
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+
+  .poster-row--left,
+  .poster-row--right,
+  .press-sheet,
+  .press-ghost-num {
+    transform: none !important;
+  }
+
+  .guillotine-layer--after {
+    clip-path: polygon(58% 0%, 100% 0%, 100% 100%, 42% 100%) !important;
+  }
+
+  .guillotine-blade {
+    clip-path: polygon(57.4% 0%, 58.6% 0%, 42.6% 100%, 41.4% 100%) !important;
+    opacity: 1 !important;
+  }
+
+  .aperture-shutter {
+    display: none !important;
+  }
+}
+
+body.motion-paused .poster-row--left,
+body.motion-paused .poster-row--right,
+body.motion-paused .press-sheet,
+body.motion-paused .press-ghost-num {
+  animation: none !important;
+  transform: none !important;
+}
+
+body.motion-paused .aperture-shutter {
+  display: none !important;
+}
+
+/* ==========================================================================
+   MOBILE RESPONSIVENESS (360px / 375px ZERO OVERFLOW)
+   ========================================================================== */
+@media (max-width: 760px) {
+  .brand-meta,
+  .progress-rail {
+    display: none;
+  }
+
+  .swiss-bar {
+    gap: 6px;
+    padding: 0 12px;
+  }
+
+  .brand-lockup {
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .swiss-bar__center {
+    font-size: 11px;
+  }
+
+  .swiss-bar__right {
+    gap: 6px;
+  }
+
+  .motion-btn {
+    padding: 5px 7px;
+    font-size: 10px;
+  }
+
+  .cta-pill {
+    padding: 5px 9px;
+    font-size: 10px;
+  }
+
+  .poster-headline {
+    font-size: clamp(3rem, 15.8vw, 5.2rem);
+    line-height: 0.88;
+  }
+
+  .hero-actions {
+    width: 100%;
+  }
+
+  .hero-actions .btn-brutal {
+    flex: 1 1 100%;
+    padding: 13px 16px;
+    font-size: 12px;
+  }
+
+  .ramble-field {
+    gap: 16px;
+  }
+
+  .ramble-chip {
+    font-size: clamp(17px, 5vw, 26px);
+    padding: 6px 12px;
+  }
+
+  .ramble-chip--1 { transform: translate3d(-4%, -20px, 0) rotate(-3deg); }
+  .ramble-chip--2 { transform: translate3d(5%, -24px, 0) rotate(2.5deg); margin-bottom: 92px; }
+  .ramble-chip--3 { transform: translate3d(-4%, 14px, 0) rotate(-2deg); }
+  .ramble-chip--4 { transform: translate3d(4%, 8px, 0) rotate(3deg); }
+
+  .signal-rail {
+    grid-template-columns: 30px minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px 0;
+  }
+
+  .signal-rail--spacer {
+    min-height: 114px;
+  }
+
+  .rail-text {
+    font-size: clamp(16px, 4.6vw, 22px);
+  }
+
+  .slab-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .slab-keys {
+    font-size: clamp(16px, 5vw, 22px);
+  }
+
+  .press-title {
+    font-size: clamp(2.6rem, 13.5vw, 4.6rem);
+  }
+
+  .finale-wordmark {
+    font-size: clamp(3.2rem, 18.5vw, 6rem);
+  }
+}
