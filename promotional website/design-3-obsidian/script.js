@@ -4,7 +4,7 @@
   const rotor = document.getElementById("dial-rotor");
   const pills = Array.from(document.querySelectorAll(".step-pill"));
   const panels = Array.from(document.querySelectorAll(".dial-panel"));
-  const glyphs = [0, 1, 2, 3].map((i) => document.getElementById(`glyph-${i}`));
+  const glyphs = [0, 1, 2].map((i) => document.getElementById(`glyph-${i}`));
 
   const manifesto = document.getElementById("manifesto");
   const phrases = Array.from(document.querySelectorAll(".m-phrase"));
@@ -36,7 +36,7 @@
       const rect = dialTrack.getBoundingClientRect();
       const top = window.scrollY + rect.top;
       const scrollable = Math.max(1, dialTrack.offsetHeight - window.innerHeight);
-      window.scrollTo({ top: top + (idx / 4 + 0.08) * scrollable, behavior: "smooth" });
+      window.scrollTo({ top: top + (idx / 3 + 0.1) * scrollable, behavior: "smooth" });
     });
   });
 
@@ -54,19 +54,16 @@
         progressBar.style.transform = `scaleX(${Math.min(1, Math.max(0, y / scrollable))})`;
       }
 
-      // Scrub rotary SVG dial + active stop
       if (dialTrack && !prefersReduced) {
         const rect = dialTrack.getBoundingClientRect();
         const scrollable = Math.max(1, dialTrack.offsetHeight - window.innerHeight);
         const p = Math.min(1, Math.max(0, -rect.top / scrollable));
         if (rotor) {
-          rotor.style.transform = `rotate(${(p * 270).toFixed(2)}deg)`;
+          rotor.style.transform = `rotate(${(p * 180).toFixed(2)}deg)`;
         }
-        const idx = Math.min(3, Math.floor(p * 4));
-        setDialStep(idx);
+        setDialStep(Math.min(2, Math.floor(p * 3)));
       }
 
-      // Scrub manifesto phrases from dim to illuminated as user scrolls through
       if (manifesto && phrases.length && !prefersReduced) {
         const rect = manifesto.getBoundingClientRect();
         const vh = window.innerHeight;
@@ -82,7 +79,6 @@
   window.addEventListener("scroll", onScroll, { passive: true });
   onScroll();
 
-  // Fallback for browsers without native CSS view() reveals
   const supportsViewTimeline = CSS.supports("(animation-timeline: view()) and (animation-range: entry)");
   if (!supportsViewTimeline && !prefersReduced) {
     document.documentElement.classList.add("js-sda-fallback");
@@ -98,20 +94,5 @@
       { threshold: 0.14 }
     );
     document.querySelectorAll(".reveal-fade").forEach((el) => observer.observe(el));
-  }
-
-  // Copy command button
-  const copyBtn = document.getElementById("obsidian-copy");
-  const cmdEl = document.getElementById("obsidian-cmd");
-  if (copyBtn && cmdEl) {
-    copyBtn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(cmdEl.textContent.trim());
-        copyBtn.textContent = "Copied";
-        setTimeout(() => (copyBtn.textContent = "Copy"), 1800);
-      } catch {
-        copyBtn.textContent = "Select text";
-      }
-    });
   }
 })();

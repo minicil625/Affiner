@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Affiner — Quiet Precision for Every Prompt</title>
-  <meta name="description" content="Affiner is a minimal, free, open-source Windows tray app that turns speech and selected text into clean, enhanced, or JSON prompts at your cursor." />
+  <meta name="description" content="One quiet Windows tray app that refines voice and text into sharp prompts." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='28' fill='%230a0a0b'/%3E%3Cpath d='M60 20L96 92H78L60 56L42 92H24L60 20Z' fill='%23f3f2ee'/%3E%3Crect x='48' y='74' width='24' height='9' rx='4.5' fill='%23d4b483'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -22,21 +22,18 @@
     </a>
 
     <nav class="nav" aria-label="Primary">
-      <a href="#dial">Experience</a>
-      <a href="#manifesto">Philosophy</a>
-      <a href="#details">Details</a>
+      <a href="#dial">Flow</a>
+      <a href="#manifesto">Ethos</a>
       <a class="nav-cta" href="#get">Download</a>
     </nav>
   </header>
 
   <main>
-    <!-- =======================================================
-         HERO — MONOCHROME CINEMA OPENING
-         ======================================================= -->
+    <!-- ACT 1: HERO -->
     <section class="hero" id="hero">
       <div class="hero-halo" aria-hidden="true"></div>
       <div class="hero-content">
-        <svg class="hero-mark" width="84" height="84" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+        <svg class="hero-mark" width="80" height="80" viewBox="0 0 120 120" fill="none" aria-hidden="true">
           <path class="mark-outline" d="M60 16L100 96H80L60 56L40 96H20L60 16Z" stroke="#f3f2ee" stroke-width="2.2" stroke-linejoin="round" />
           <rect class="mark-bar" x="47" y="75" width="26" height="10" rx="5" fill="#d4b483" />
         </svg>
@@ -46,49 +43,37 @@
           <span class="serif-gold">Deliver precision.</span>
         </h1>
 
-        <p class="hero-sub">
-          A silent Windows system-tray tool that turns voice or selected text into refined prompts—in place, in under a second.
-        </p>
+        <p class="hero-sub">One quiet Windows tray app.</p>
 
         <div class="hero-cta-row">
-          <a class="btn-light" href="#get">Get Affiner</a>
-          <a class="btn-subtle" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a class="btn-light" href="#get">Download</a>
         </div>
       </div>
 
       <div class="scroll-line" aria-hidden="true">
-        <span>Scroll</span>
         <div class="line-track"><div class="line-runner"></div></div>
       </div>
     </section>
 
-    <!-- =======================================================
-         PINNED HARDWARE-INSPIRED ROTARY DIAL SCROLL STAGE
-         ======================================================= -->
-    <section class="dial-track" id="dial" aria-label="Interactive scroll dial walkthrough">
+    <!-- ACT 2: PINNED ROTARY DIAL (3 MINIMAL STOPS) -->
+    <section class="dial-track" id="dial" aria-label="Affiner capabilities">
       <div class="dial-sticky">
         <div class="dial-layout">
-          <!-- Center/Left Sculptural SVG Precision Dial -->
           <div class="dial-stage" aria-hidden="true">
-            <svg class="dial-svg" viewBox="0 0 360 360" width="320" height="320" fill="none">
-              <!-- Outer calibrated hairline ring -->
+            <svg class="dial-svg" viewBox="0 0 360 360" width="310" height="310" fill="none">
               <circle cx="180" cy="180" r="158" stroke="rgba(243,242,238,0.09)" stroke-width="1" />
               <circle cx="180" cy="180" r="126" stroke="rgba(243,242,238,0.06)" stroke-width="1" />
 
-              <!-- 4 cardinal index ticks -->
               <line x1="180" y1="14" x2="180" y2="28" stroke="#d4b483" stroke-width="1.8" />
               <line x1="346" y1="180" x2="332" y2="180" stroke="rgba(243,242,238,0.22)" stroke-width="1.2" />
               <line x1="180" y1="346" x2="180" y2="332" stroke="rgba(243,242,238,0.22)" stroke-width="1.2" />
-              <line x1="14" y1="180" x2="28" y2="180" stroke="rgba(243,242,238,0.22)" stroke-width="1.2" />
 
-              <!-- Rotating precision dial arc -->
               <g id="dial-rotor">
                 <circle cx="180" cy="180" r="142" stroke="rgba(243,242,238,0.14)" stroke-width="1" stroke-dasharray="3 9" />
                 <path d="M 180 38 A 142 142 0 0 1 280 80" stroke="#d4b483" stroke-width="2" stroke-linecap="round" />
                 <circle cx="180" cy="38" r="4" fill="#d4b483" />
               </g>
 
-              <!-- Center icon layers (1 per stop) -->
               <g id="glyph-0" class="dial-glyph is-active">
                 <circle cx="180" cy="180" r="54" stroke="rgba(212,180,131,0.24)" stroke-width="1" />
                 <rect x="171" y="156" width="18" height="30" rx="9" stroke="#f3f2ee" stroke-width="1.8" />
@@ -104,52 +89,35 @@
               </g>
 
               <g id="glyph-2" class="dial-glyph">
-                <path d="M180 142L214 210H197L180 176L163 210H146L180 142Z" stroke="#f3f2ee" stroke-width="1.8" stroke-linejoin="round" />
-                <rect x="169" y="192" width="22" height="8" rx="4" fill="#d4b483" />
-              </g>
-
-              <g id="glyph-3" class="dial-glyph">
                 <text x="180" y="188" text-anchor="middle" fill="#d4b483" font-family="JetBrains Mono, monospace" font-size="34" font-weight="600">{ }</text>
               </g>
             </svg>
           </div>
 
-          <!-- Right Synchronized Narrative & Live Output -->
           <div class="dial-copy">
-            <div class="dial-steps-nav" role="tablist" aria-label="Affiner capabilities">
+            <div class="dial-steps-nav" role="tablist" aria-label="Affiner modes">
               <button type="button" class="step-pill is-active" data-idx="0" role="tab" aria-selected="true">01 Speak</button>
               <button type="button" class="step-pill" data-idx="1" role="tab" aria-selected="false">02 Highlight</button>
-              <button type="button" class="step-pill" data-idx="2" role="tab" aria-selected="false">03 Enhance</button>
-              <button type="button" class="step-pill" data-idx="3" role="tab" aria-selected="false">04 Structure</button>
+              <button type="button" class="step-pill" data-idx="2" role="tab" aria-selected="false">03 Modes</button>
             </div>
 
             <div class="dial-panels">
               <article class="dial-panel is-active" data-panel="0">
                 <p class="panel-key"><kbd>Ctrl</kbd> + <kbd>Win</kbd></p>
-                <h2>Push to talk, anywhere.</h2>
-                <p class="panel-desc">Silero VAD trims silence on your device, strips vocal fillers, and converts spoken syntax like <em>app dot py</em> into clean code.</p>
-                <div class="panel-sample">“uh fix teh bug in app dot py” &rarr; <strong>Fix the bug in app.py.</strong></div>
+                <h2>Just talk.</h2>
+                <div class="panel-sample">“uh fix app dot py” &rarr; <strong>Fix app.py.</strong></div>
               </article>
 
               <article class="dial-panel" data-panel="1">
                 <p class="panel-key"><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd></p>
-                <h2>Highlight and refine in place.</h2>
-                <p class="panel-desc">Select rough notes in any app. Simple fixes complete locally in under 10 ms while code, paths, and URLs stay locked in <code>⟦n⟧</code> shields.</p>
-                <div class="panel-sample">Clipboard backed up &amp; restored &middot; <strong>Ctrl+Alt+Z</strong> to undo</div>
+                <h2>Refine in place.</h2>
+                <div class="panel-sample">Select anywhere &middot; <strong>Code stays untouched.</strong></div>
               </article>
 
               <article class="dial-panel" data-panel="2">
-                <p class="panel-key"><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>2</kbd></p>
-                <h2>Turn shorthand into sharp prompts.</h2>
-                <p class="panel-desc">Mode 2 upgrades a hurried sentence into an engineered, AI-ready prompt without changing your intent.</p>
-                <div class="panel-sample"><strong>Build a responsive login page with Google OAuth, validation, and clear error states.</strong></div>
-              </article>
-
-              <article class="dial-panel" data-panel="3">
-                <p class="panel-key"><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>3</kbd></p>
-                <h2>Structured JSON on command.</h2>
-                <p class="panel-desc">Mode 3 outputs schema-validated JSON—ready for agents, tools, or strict specifications.</p>
-                <div class="panel-sample mono">{"goal": "Login page", "auth": "Google OAuth", "steps": [...]}</div>
+                <p class="panel-key"><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>1 / 2 / 3</kbd></p>
+                <h2>Clean, improved, or JSON.</h2>
+                <div class="panel-sample mono">{"goal": "Login page", "auth": "Google OAuth"}</div>
               </article>
             </div>
           </div>
@@ -157,68 +125,32 @@
       </div>
     </section>
 
-    <!-- =======================================================
-         SCROLL-ILLUMINATED MANIFESTO
-         ======================================================= -->
+    <!-- ACT 3: SCROLL-ILLUMINATED MANIFESTO -->
     <section class="manifesto" id="manifesto">
       <div class="manifesto-inner">
         <p class="manifesto-text" id="manifesto-text">
           <span class="m-phrase">No browser tabs.</span>
-          <span class="m-phrase">No copy-paste dance.</span>
-          <span class="m-phrase">Just one quiet tray app</span>
-          <span class="m-phrase">that turns messy thoughts</span>
-          <span class="m-phrase">into precise prompts—</span>
+          <span class="m-phrase">No copy-paste.</span>
+          <span class="m-phrase">Just sharp prompts—</span>
           <span class="m-phrase gold">wherever your cursor lives.</span>
         </p>
       </div>
     </section>
 
-    <!-- =======================================================
-         MONOCHROME SPECIFICATION HAIRLINES
-         ======================================================= -->
-    <section class="details" id="details">
-      <div class="details-inner">
-        <div class="spec-row reveal-fade">
-          <span class="spec-k">Engine</span>
-          <span class="spec-v">Under 10 ms local fast path &middot; Free-tier Groq, Gemini, OpenRouter, or local Ollama</span>
-        </div>
-        <div class="spec-row reveal-fade">
-          <span class="spec-k">Protection</span>
-          <span class="spec-v">Code blocks, paths, and URLs masked with <code>⟦n⟧</code> tokens before refinement</span>
-        </div>
-        <div class="spec-row reveal-fade">
-          <span class="spec-k">Privacy</span>
-          <span class="spec-v">Keys stored in Windows Credential Manager &middot; Password managers auto-excluded</span>
-        </div>
-        <div class="spec-row reveal-fade">
-          <span class="spec-k">License</span>
-          <span class="spec-v">Free, open source, built for Windows 10 &amp; 11</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- =======================================================
-         FINALE
-         ======================================================= -->
+    <!-- ACT 4: FINALE -->
     <section class="outro" id="get">
       <div class="outro-inner reveal-fade">
         <h2 class="outro-wordmark">Affiner</h2>
-        <p class="outro-caption">Think messy. <span class="serif-gold">Prompt sharp.</span></p>
-
-        <div class="outro-cmd">
-          <code id="obsidian-cmd">.\scripts\setup.ps1 &amp;&amp; uv run affiner</code>
-          <button type="button" id="obsidian-copy">Copy</button>
-        </div>
-
-        <a class="btn-light" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
-          Download on GitHub
+        <p class="outro-caption">Free &middot; Private &middot; Windows</p>
+        <a class="btn-light" style="margin-top: 32px;" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
+          Get on GitHub
         </a>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>Affiner &mdash; Obsidian Studio Edition</span>
+    <span>Affiner</span>
     <a href="../index.html">All 3 designs</a>
   </footer>
 

@@ -4,21 +4,17 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Affiner — Think messy. Prompt sharp.</title>
-  <meta name="description" content="Affiner is a free, open-source Windows tray app that turns rough typing or voice dictation into clean, enhanced, or structured prompts right at your cursor." />
+  <meta name="description" content="Voice and text prompt refinement for Windows." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='28' fill='%23161514'/%3E%3Cpath d='M60 20L96 92H78L60 56L42 92H24L60 20Z' fill='%23faf8f4'/%3E%3Crect x='48' y='74' width='24' height='9' rx='4.5' fill='%2314b8a6'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Subtle tactile paper grain overlay (pure SVG data URI, zero bitmap images) -->
   <div class="paper-grain" aria-hidden="true"></div>
-
-  <!-- Native CSS Scroll-Driven Progress Hairline -->
   <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
 
-  <!-- Minimal Floating Navigation -->
   <header class="site-header" id="site-header">
     <a class="brand" href="#hero" aria-label="Affiner Home">
-      <svg class="brand-mark" width="26" height="26" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+      <svg class="brand-mark" width="24" height="24" viewBox="0 0 120 120" fill="none" aria-hidden="true">
         <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="currentColor" />
         <rect x="47" y="75" width="26" height="10" rx="5" fill="#14b8a6" />
       </svg>
@@ -26,21 +22,18 @@
     </a>
 
     <nav class="site-nav" aria-label="Primary">
-      <a href="#transform">How it works</a>
-      <a href="#inputs">Speak or highlight</a>
-      <a href="#engine">Privacy</a>
-      <a class="nav-cta" href="#download">Get Affiner</a>
+      <a href="#transform">Modes</a>
+      <a href="#inputs">Gestures</a>
+      <a class="nav-cta" href="#download">Download</a>
     </nav>
   </header>
 
   <main>
-    <!-- =======================================================
-         CHAPTER 1: HERO — EDITORIAL OPENING
-         ======================================================= -->
+    <!-- ACT 1: HERO -->
     <section class="hero" id="hero">
       <div class="hero-inner">
         <div class="hero-emblem" aria-hidden="true">
-          <svg class="emblem-svg" viewBox="0 0 160 160" width="112" height="112" fill="none">
+          <svg class="emblem-svg" viewBox="0 0 160 160" width="104" height="104" fill="none">
             <circle class="emblem-orbit" cx="80" cy="80" r="72" stroke="rgba(22,21,20,0.10)" stroke-width="1" stroke-dasharray="4 6" />
             <path class="emblem-stroke" d="M80 28L124 116H102L80 72L58 116H36L80 28Z" stroke="#161514" stroke-width="2.5" stroke-linejoin="round" />
             <path class="emblem-fill" d="M80 28L124 116H102L80 72L58 116H36L80 28Z" fill="#161514" />
@@ -53,25 +46,19 @@
           <span class="serif-accent">Prompt sharp.</span>
         </h1>
 
-        <p class="hero-sub">
-          A quiet Windows tray app that turns rough typing or speech into clean, enhanced, or structured prompts—right at your cursor.
-        </p>
+        <p class="hero-sub">Voice &amp; text refinement for Windows.</p>
 
         <div class="hero-actions">
           <a class="btn-primary" href="#download" id="hero-download-btn">
-            <span>Download for Windows</span>
+            <span>Download</span>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M3.5 8H12.5M12.5 8L8.5 4M12.5 8L8.5 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-          </a>
-          <a class="btn-ghost" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
-            View on GitHub
           </a>
         </div>
       </div>
 
       <div class="scroll-cue" aria-hidden="true">
-        <span>Scroll to see it refine</span>
         <svg width="14" height="22" viewBox="0 0 14 22" fill="none">
           <rect x="1" y="1" width="12" height="20" rx="6" stroke="currentColor" stroke-width="1.2" />
           <line class="scroll-dot" x1="7" y1="6" x2="7" y2="10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -79,14 +66,11 @@
       </div>
     </section>
 
-    <!-- =======================================================
-         CHAPTER 2: PINNED SCROLLYTELLING TRANSFORMATION STAGE
-         Scroll smoothly through Raw -> Clean -> Improved -> JSON
-         ======================================================= -->
-    <section class="transform-track" id="transform" aria-label="Prompt refinement walkthrough">
+    <!-- ACT 2: PINNED TRANSFORMATION STAGE -->
+    <section class="transform-track" id="transform" aria-label="Prompt refinement modes">
       <div class="transform-sticky">
         <div class="stage-top">
-          <div class="mode-switcher" role="tablist" aria-label="Affiner Output Modes">
+          <div class="mode-switcher" role="tablist" aria-label="Output Modes">
             <div class="mode-capsule" id="mode-capsule" aria-hidden="true"></div>
             <button type="button" class="mode-tab is-active" data-step="0" role="tab" aria-selected="true">Raw</button>
             <button type="button" class="mode-tab" data-step="1" role="tab" aria-selected="false">Clean</button>
@@ -96,53 +80,38 @@
         </div>
 
         <div class="stage-canvas">
-          <!-- Animated SVG waveform / refraction ribbon behind the prompt -->
           <svg class="stage-ribbon" viewBox="0 0 960 240" fill="none" preserveAspectRatio="none" aria-hidden="true">
             <path id="ribbon-raw" class="ribbon-path" d="M40 218 Q 115 190, 190 218 T 340 218 T 490 218 T 640 218 T 790 218 T 920 218" stroke="rgba(22,21,20,0.09)" stroke-width="1.5" />
             <path id="ribbon-clean" class="ribbon-path" d="M120 226 L 840 226" stroke="rgba(15,118,110,0.34)" stroke-width="1.8" stroke-dasharray="720" stroke-dashoffset="720" />
           </svg>
 
-          <!-- Step 0: Messy Spoken / Typed Input -->
           <article class="stage-slide is-active" data-slide="0" aria-label="Raw input">
-            <p class="stage-kicker">01 &middot; Your raw thought</p>
             <div class="prompt-display prompt-raw">
-              <span class="filler">uh</span> make a <span class="typo">logn</span> page <span class="filler">wait</span> add google <span class="code-inline">app dot py</span><span class="caret" aria-hidden="true"></span>
+              <span class="filler">uh</span> make a <span class="typo">logn</span> page <span class="filler">wait</span> add google<span class="caret" aria-hidden="true"></span>
             </div>
-            <p class="stage-caption">Speak naturally or type fast—fillers, typos, and spoken syntax stay out of your way.</p>
           </article>
 
-          <!-- Step 1: Mode 1 Clean -->
-          <article class="stage-slide" data-slide="1" aria-label="Mode 1 Clean">
-            <p class="stage-kicker">02 &middot; Mode 1 &mdash; Clean</p>
+          <article class="stage-slide" data-slide="1" aria-label="Clean mode">
             <div class="prompt-display prompt-clean">
-              Create a login page with Google sign-in in <span class="protected-chip">app.py</span>.
+              Create a login page with Google sign-in.
             </div>
-            <p class="stage-caption">Fixes typos, fillers, and spoken syntax. Clean edits run locally in under 10 ms.</p>
           </article>
 
-          <!-- Step 2: Mode 2 Improved -->
-          <article class="stage-slide" data-slide="2" aria-label="Mode 2 Improved">
-            <p class="stage-kicker">03 &middot; Mode 2 &mdash; Improved</p>
+          <article class="stage-slide" data-slide="2" aria-label="Improved mode">
             <div class="prompt-display prompt-improved">
-              Build a responsive <span class="accent-word">login page</span> in <span class="protected-chip">app.py</span> with <span class="accent-word">Google OAuth</span>, input validation, and clear error states.
+              Build a responsive <span class="accent-word">login page</span> with <span class="accent-word">Google OAuth</span> and validation.
             </div>
-            <p class="stage-caption">Expands shorthand intent into a crisp, ready-to-run prompt for AI coding tools.</p>
           </article>
 
-          <!-- Step 3: Mode 3 Structured JSON -->
-          <article class="stage-slide" data-slide="3" aria-label="Mode 3 Structured JSON">
-            <p class="stage-kicker">04 &middot; Mode 3 &mdash; Structured JSON</p>
+          <article class="stage-slide" data-slide="3" aria-label="JSON mode">
             <pre class="prompt-json"><code><span class="jb">{</span>
-  <span class="jk">"goal"</span>: <span class="js">"Build a login page"</span>,
-  <span class="jk">"file"</span>: <span class="js">"app.py"</span>,
-  <span class="jk">"requirements"</span>: [<span class="js">"Google OAuth"</span>, <span class="js">"Validation"</span>],
-  <span class="jk">"expected_output"</span>: <span class="js">"Responsive form with error states"</span>
+  <span class="jk">"goal"</span>: <span class="js">"Login page"</span>,
+  <span class="jk">"auth"</span>: <span class="js">"Google OAuth"</span>,
+  <span class="jk">"include"</span>: [<span class="js">"Validation"</span>]
 <span class="jb">}</span></code></pre>
-            <p class="stage-caption">Schema-validated JSON for workflows, agents, and structured specifications.</p>
           </article>
         </div>
 
-        <!-- Tactile SVG/CSS Hotkey HUD -->
         <div class="stage-hud" aria-live="polite">
           <div class="keycap-row" id="keycap-row">
             <kbd class="keycap" id="k-1">Ctrl</kbd>
@@ -151,10 +120,8 @@
             <span class="k-plus is-hidden" id="k-plus-3">+</span>
             <kbd class="keycap is-hidden" id="k-3">1</kbd>
           </div>
-          <span class="hud-label" id="hud-label">Hold to speak &middot; or highlight text</span>
         </div>
 
-        <!-- Subtle vertical progress rail -->
         <div class="stage-dots" aria-hidden="true">
           <span class="stage-dot is-active" data-dot="0"></span>
           <span class="stage-dot" data-dot="1"></span>
@@ -164,20 +131,17 @@
       </div>
     </section>
 
-    <!-- =======================================================
-         CHAPTER 3: DARK CURTAIN — SPEAK OR HIGHLIGHT
-         ======================================================= -->
+    <!-- ACT 3: DARK CURTAIN — TWO GESTURES -->
     <section class="curtain-dark" id="inputs">
       <div class="curtain-inner">
         <header class="section-head reveal-up">
           <h2 class="section-title light">
             Two gestures.<br />
-            <span class="serif-accent-light">Every app on Windows.</span>
+            <span class="serif-accent-light">Every app.</span>
           </h2>
         </header>
 
         <div class="gesture-pair">
-          <!-- Gesture A: Voice Push-to-Talk -->
           <div class="gesture-block reveal-up">
             <div class="gesture-visual" aria-hidden="true">
               <svg viewBox="0 0 220 140" width="220" height="140" fill="none">
@@ -189,16 +153,14 @@
                 <line x1="110" y1="85" x2="110" y2="91" stroke="#faf8f4" stroke-width="1.8" stroke-linecap="round" />
               </svg>
             </div>
+            <h3>Just speak.</h3>
             <div class="gesture-keys">
               <kbd class="keycap-dark">Ctrl</kbd><span>+</span><kbd class="keycap-dark">Win</kbd>
             </div>
-            <h3>Just speak.</h3>
-            <p>Hold to dictate. Silero VAD trims silence locally before transcribing and refining straight into your active window.</p>
           </div>
 
           <div class="gesture-divider" aria-hidden="true"></div>
 
-          <!-- Gesture B: Highlight & Refine -->
           <div class="gesture-block reveal-up">
             <div class="gesture-visual" aria-hidden="true">
               <svg viewBox="0 0 220 140" width="220" height="140" fill="none">
@@ -208,122 +170,34 @@
                 <path class="cursor-ibeam" d="M166 57V83M162 57H170M162 83H170" stroke="#14b8a6" stroke-width="1.8" stroke-linecap="round" />
               </svg>
             </div>
+            <h3>Just highlight.</h3>
             <div class="gesture-keys">
               <kbd class="keycap-dark">Ctrl</kbd><span>+</span><kbd class="keycap-dark">Alt</kbd><span>+</span><kbd class="keycap-dark">Space</kbd>
             </div>
-            <h3>Highlight &amp; refine.</h3>
-            <p>Select rough notes in any editor, chat, or terminal. Affiner replaces them in place—and restores your clipboard.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- =======================================================
-         CHAPTER 4: PROTECTED SPANS & QUIET ENGINE
-         ======================================================= -->
-    <section class="engine-section" id="engine">
-      <div class="container">
-        <div class="engine-head reveal-up">
-          <h2 class="section-title">
-            Refines your words.<br />
-            <span class="serif-accent">Never touches your code.</span>
-          </h2>
-          <p class="engine-lead">
-            File paths, URLs, and code blocks are masked into <code>⟦n⟧</code> shields before anything is rewritten—then restored byte-for-byte.
-          </p>
-        </div>
-
-        <!-- Scroll-animated SVG Optical Shield Diagram -->
-        <div class="shield-diagram reveal-up" aria-label="Diagram showing how Affiner masks code tokens during refinement">
-          <svg class="responsive-svg" viewBox="0 0 880 200" fill="none" role="img" aria-label="Input text has app.py masked as token 0, refined safely, then restored as app.py">
-            <!-- Connecting Flow Lines -->
-            <line class="flow-line" x1="252" y1="100" x2="342" y2="100" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="4 4" />
-            <line class="flow-line" x1="538" y1="100" x2="628" y2="100" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="4 4" />
-
-            <!-- Node 1: Raw -->
-            <g class="diag-node">
-              <rect x="16" y="42" width="236" height="116" rx="16" fill="#ffffff" stroke="rgba(22,21,20,0.10)" stroke-width="1.2" />
-              <text x="38" y="74" fill="#78716c" font-family="Inter, sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">INPUT</text>
-              <text x="38" y="106" fill="#44403c" font-family="Inter, sans-serif" font-size="15" font-weight="500">fix teh bug in</text>
-              <rect x="38" y="118" width="66" height="24" rx="6" fill="rgba(15,118,110,0.10)" />
-              <text x="48" y="135" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600">app.py</text>
-            </g>
-
-            <!-- Node 2: Masked Shield -->
-            <g class="diag-node">
-              <rect x="342" y="42" width="196" height="116" rx="16" fill="#161514" />
-              <text x="364" y="74" fill="#a8a29e" font-family="Inter, sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">SHIELDED</text>
-              <text x="364" y="106" fill="#faf8f4" font-family="Inter, sans-serif" font-size="15" font-weight="500">Fix the bug in</text>
-              <rect x="364" y="118" width="46" height="24" rx="6" fill="rgba(20,184,166,0.22)" />
-              <text x="374" y="135" fill="#5eead4" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600">⟦0⟧</text>
-            </g>
-
-            <!-- Node 3: Restored -->
-            <g class="diag-node">
-              <rect x="628" y="42" width="236" height="116" rx="16" fill="#ffffff" stroke="rgba(22,21,20,0.10)" stroke-width="1.2" />
-              <text x="650" y="74" fill="#0f766e" font-family="Inter, sans-serif" font-size="11" font-weight="600" letter-spacing="1.4">OUTPUT</text>
-              <text x="650" y="106" fill="#161514" font-family="Inter, sans-serif" font-size="15" font-weight="600">Fix the bug in</text>
-              <rect x="650" y="118" width="66" height="24" rx="6" fill="rgba(15,118,110,0.12)" />
-              <text x="660" y="135" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600">app.py</text>
-            </g>
-          </svg>
-        </div>
-
-        <!-- Three Quiet Editorial Guarantees (no boxes, hairline typography) -->
-        <div class="guarantees">
-          <div class="guarantee-row reveal-up">
-            <span class="g-metric">&lt; 10 ms</span>
-            <div class="g-copy">
-              <h3>Local fast path</h3>
-              <p>Simple fixes resolve on your machine with zero API calls.</p>
-            </div>
-          </div>
-
-          <div class="guarantee-row reveal-up">
-            <span class="g-metric">$0</span>
-            <div class="g-copy">
-              <h3>Free-tier routing</h3>
-              <p>Automatic failover across Groq, Gemini, OpenRouter, or local Ollama.</p>
-            </div>
-          </div>
-
-          <div class="guarantee-row reveal-up">
-            <span class="g-metric">Private</span>
-            <div class="g-copy">
-              <h3>Local-first security</h3>
-              <p>Keys stay in Windows Credential Manager. Password managers auto-bypass cloud.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- =======================================================
-         CHAPTER 5: FINALE — QUIET DOWNLOAD
-         ======================================================= -->
+    <!-- ACT 4: FINALE -->
     <section class="finale" id="download">
       <div class="finale-inner reveal-up">
         <div class="finale-mark" aria-hidden="true">
-          <svg width="56" height="56" viewBox="0 0 120 120" fill="none">
+          <svg width="52" height="52" viewBox="0 0 120 120" fill="none">
             <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="#faf8f4" />
             <rect x="47" y="75" width="26" height="10" rx="5" fill="#14b8a6" />
           </svg>
         </div>
 
         <h2 class="finale-title">Affiner</h2>
-        <p class="finale-sub">Free &middot; Open source &middot; Windows 10 &amp; 11</p>
-
-        <div class="install-bar">
-          <code id="install-cmd">.\scripts\setup.ps1 &amp;&amp; uv run affiner</code>
-          <button type="button" class="copy-btn" id="copy-cmd-btn" aria-label="Copy setup command">Copy</button>
-        </div>
+        <p class="finale-sub">Free &middot; Private &middot; Windows</p>
 
         <div class="finale-links">
           <a class="btn-primary" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55 0-.27-.01-1.18-.02-2.14-3.2.69-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.07.78 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
             </svg>
-            <span>github.com/minicil625/Affiner</span>
+            <span>Get on GitHub</span>
           </a>
         </div>
       </div>
@@ -331,7 +205,7 @@
   </main>
 
   <footer class="site-footer">
-    <span>Affiner &mdash; Paper &amp; Ink Edition</span>
+    <span>Affiner</span>
     <a href="../index.html">All 3 designs</a>
   </footer>
 

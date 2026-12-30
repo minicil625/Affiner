@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Affiner — Messy to sharp. Instantly.</title>
+  <meta name="description" content="Voice and text prompt refinement for Windows." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='28' fill='%23111113'/%3E%3Cpath d='M60 20L96 92H78L60 56L42 92H24L60 20Z' fill='%23ffffff'/%3E%3Crect x='48' y='74' width='24' height='9' rx='4.5' fill='%23e8471c'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="mist-grain" aria-hidden="true"></div>
+  <div id="scroll-progress" class="scroll-progress" aria-hidden="true"></div>
+
+  <!-- Shrinking Scroll-Driven Header -->
+  <header class="nav-shell" id="nav-shell">
+    <div class="nav-inner">
+      <a class="brand" href="#hero" aria-label="Affiner Home">
+        <svg width="22" height="22" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+          <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="currentColor" />
+          <rect x="47" y="75" width="26" height="10" rx="5" fill="#e8471c" />
+        </svg>
+        <span>Affiner</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#wipe">Refiner</a>
+        <a href="#modes">Modes</a>
+        <a class="nav-pill" href="#get">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- =======================================================
+         ACT 1: HERO — SOUNDWAVE THAT FLATTENS ON SCROLL
+         ======================================================= -->
+    <section class="hero" id="hero">
+      <div class="hero-content">
+        <p class="hero-kicker">Affiner for Windows</p>
+        <h1 class="hero-title">
+          Messy to sharp.<br />
+          <span class="title-muted">In a keystroke.</span>
+        </h1>
+        <p class="hero-sub">Speak or highlight in any app.</p>
+        <div class="hero-actions">
+          <a class="btn-dark" href="#get">Download</a>
+          <a class="btn-light" href="#wipe">See it work</a>
+        </div>
+      </div>
+
+      <!-- Bespoke SVG Harmonic Wave: organically noisy -> flattens smoothly on scroll -->
+      <div class="wave-stage" aria-hidden="true">
+        <svg class="wave-svg" viewBox="0 0 1200 140" fill="none" preserveAspectRatio="none">
+          <path id="wave-back" d="M0 70 C 120 20, 220 120, 340 70 S 560 20, 680 70 S 900 120, 1020 70 S 1140 40, 1200 70" stroke="rgba(17,17,19,0.10)" stroke-width="1.5" />
+          <path id="wave-main" d="M0 70 C 100 115, 200 18, 300 70 S 500 124, 600 70 S 800 18, 900 70 S 1100 112, 1200 70" stroke="#e8471c" stroke-width="2.2" stroke-linecap="round" />
+        </svg>
+      </div>
+    </section>
+
+    <!-- =======================================================
+         ACT 2: PINNED SCROLL-SCRUBBED OPTICAL WIPE LENS
+         Scroll literally drags the vertical beam across the prompt
+         ======================================================= -->
+    <section class="wipe-track" id="wipe" aria-label="Scroll-driven prompt refinement demonstration">
+      <div class="wipe-sticky">
+        <div class="wipe-head">
+          <span class="wipe-step" id="wipe-status">01 &middot; RAW THOUGHT</span>
+          <div class="wipe-keys" aria-hidden="true">
+            <kbd>Ctrl</kbd><span>+</span><kbd>Win</kbd>
+            <span class="key-sep">/</span>
+            <kbd>Ctrl</kbd><span>+</span><kbd>Alt</kbd><span>+</span><kbd>Space</kbd>
+          </div>
+        </div>
+
+        <div class="lens-card" id="lens-card">
+          <!-- Bottom Layer: Raw Messy Input -->
+          <div class="lens-layer lens-raw" aria-label="Raw prompt before Affiner">
+            <span class="layer-tag">Before</span>
+            <p class="lens-text raw-text">
+              <span class="raw-dim">uh</span> pls fix <span class="raw-err">teh</span> login bug in <span class="raw-mono">app dot py</span> <span class="raw-dim">wait</span> add google oauth
+            </p>
+          </div>
+
+          <!-- Top Layer: Refined Sharp Output (revealed via clip-path synced to scroll) -->
+          <div class="lens-layer lens-sharp" id="lens-sharp" aria-label="Refined prompt after Affiner">
+            <span class="layer-tag sharp-tag">After Affiner</span>
+            <p class="lens-text sharp-text">
+              Fix the login bug in <span class="code-lock">app.py</span> and add Google OAuth.
+            </p>
+          </div>
+
+          <!-- Vertical Signal-Orange Optical Scanner Beam -->
+          <div class="scanner-beam" id="scanner-beam" aria-hidden="true">
+            <div class="beam-line"></div>
+            <div class="beam-knob">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path d="M5.5 4.5L2.5 8L5.5 11.5M10.5 4.5L13.5 8L10.5 11.5" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quiet 3-beat progress footer -->
+        <div class="wipe-beats" aria-hidden="true">
+          <span class="beat is-active" data-beat="0">Speak or highlight</span>
+          <span class="beat-dot"></span>
+          <span class="beat" data-beat="1">Refining</span>
+          <span class="beat-dot"></span>
+          <span class="beat" data-beat="2">Pasted in place</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- =======================================================
+         ACT 3: PINNED SCROLL-DRIVEN OPTICAL FOCUS STAGE
+         Zero static cards — scrolling pulls focus across 01 -> 02 -> 03
+         ======================================================= -->
+    <section class="focus-track" id="modes" aria-label="Three output modes">
+      <div class="focus-sticky">
+        <!-- Subtle expanding SVG optical aperture rings behind the stage -->
+        <svg class="aperture-bg" viewBox="0 0 640 640" fill="none" aria-hidden="true">
+          <circle id="ap-ring-outer" cx="320" cy="320" r="260" stroke="rgba(17,17,19,0.06)" stroke-width="1" stroke-dasharray="3 7" />
+          <circle id="ap-ring-mid" cx="320" cy="320" r="190" stroke="rgba(232,71,28,0.12)" stroke-width="1" />
+          <circle id="ap-ring-inner" cx="320" cy="320" r="120" stroke="rgba(17,17,19,0.05)" stroke-width="1" />
+        </svg>
+
+        <div class="focus-top">
+          <p class="focus-eyebrow">Three lenses</p>
+          <div class="focus-shortcut" id="focus-shortcut">
+            <kbd>Ctrl</kbd><span>+</span><kbd>Alt</kbd><span>+</span><kbd id="focus-key">1</kbd>
+          </div>
+        </div>
+
+        <!-- Live Focal-Pull Stage (no boxes!) -->
+        <div class="focus-stage">
+          <!-- Lens 01: Clean -->
+          <article class="focus-slide is-active" data-lens="0" aria-label="Mode 1 Clean">
+            <div class="focus-label">01 &middot; Clean</div>
+            <p class="focus-quote">
+              Fix the login bug in <span class="code-lock">app.py</span>.
+            </p>
+          </article>
+
+          <!-- Lens 02: Improved -->
+          <article class="focus-slide" data-lens="1" aria-label="Mode 2 Improved">
+            <div class="focus-label">02 &middot; Improved</div>
+            <p class="focus-quote">
+              Resolve login errors in <span class="code-lock">app.py</span> with <span class="signal-word">Google OAuth</span> and <span class="signal-word">validation</span>.
+            </p>
+          </article>
+
+          <!-- Lens 03: JSON with kinetic SVG braces sweeping open -->
+          <article class="focus-slide" data-lens="2" aria-label="Mode 3 JSON">
+            <div class="focus-label">03 &middot; JSON</div>
+            <div class="json-kinetic">
+              <span class="k-brace k-brace-l" aria-hidden="true">{</span>
+              <div class="k-rows">
+                <div class="k-row"><span class="k-key">"goal"</span>: <span class="k-val">"Fix login"</span>,</div>
+                <div class="k-row"><span class="k-key">"file"</span>: <span class="k-val">"app.py"</span>,</div>
+                <div class="k-row"><span class="k-key">"auth"</span>: <span class="k-val">"Google OAuth"</span></div>
+              </div>
+              <span class="k-brace k-brace-r" aria-hidden="true">}</span>
+            </div>
+          </article>
+        </div>
+
+        <!-- Calibrated Braun-style Gliding Focal Ruler (SVG) -->
+        <div class="ruler-wrap">
+          <div class="ruler-needle" aria-hidden="true"></div>
+          <div class="ruler-viewport" aria-hidden="true">
+            <svg id="ruler-svg" class="ruler-svg" viewBox="0 0 900 44" fill="none">
+              <!-- Calibrated precision tick marks -->
+              <g stroke="rgba(17,17,19,0.20)" stroke-width="1.2">
+                <line x1="150" y1="16" x2="150" y2="38" stroke="#e8471c" stroke-width="2" />
+                <line x1="180" y1="24" x2="180" y2="36" /><line x1="210" y1="24" x2="210" y2="36" />
+                <line x1="240" y1="20" x2="240" y2="36" /><line x1="270" y1="24" x2="270" y2="36" />
+                <line x1="300" y1="24" x2="300" y2="36" /><line x1="330" y1="20" x2="330" y2="36" />
+                <line x1="360" y1="24" x2="360" y2="36" /><line x1="390" y1="24" x2="390" y2="36" />
+                <line x1="420" y1="24" x2="420" y2="36" />
+                <line x1="450" y1="16" x2="450" y2="38" stroke="#e8471c" stroke-width="2" />
+                <line x1="480" y1="24" x2="480" y2="36" /><line x1="510" y1="24" x2="510" y2="36" />
+                <line x1="540" y1="20" x2="540" y2="36" /><line x1="570" y1="24" x2="570" y2="36" />
+                <line x1="600" y1="24" x2="600" y2="36" /><line x1="630" y1="20" x2="630" y2="36" />
+                <line x1="660" y1="24" x2="660" y2="36" /><line x1="690" y1="24" x2="690" y2="36" />
+                <line x1="720" y1="24" x2="720" y2="36" />
+                <line x1="750" y1="16" x2="750" y2="38" stroke="#e8471c" stroke-width="2" />
+              </g>
+              <text x="150" y="11" text-anchor="middle" fill="#6e6e73" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">01 CLEAN</text>
+              <text x="450" y="11" text-anchor="middle" fill="#6e6e73" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">02 IMPROVED</text>
+              <text x="750" y="11" text-anchor="middle" fill="#6e6e73" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">03 JSON</text>
+            </svg>
+          </div>
+
+          <div class="ruler-taps" role="tablist" aria-label="Jump to mode">
+            <button type="button" class="lens-btn is-active" data-target="0" role="tab" aria-selected="true">Clean</button>
+            <button type="button" class="lens-btn" data-target="1" role="tab" aria-selected="false">Improved</button>
+            <button type="button" class="lens-btn" data-target="2" role="tab" aria-selected="false">JSON</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =======================================================
+         ACT 4: QUIET FINALE
+         ======================================================= -->
+    <section class="finale" id="get">
+      <div class="finale-inner reveal-rise">
+        <div class="finale-badge" aria-hidden="true">
+          <svg width="46" height="46" viewBox="0 0 120 120" fill="none">
+            <path d="M60 16L100 96H80L60 56L40 96H20L60 16Z" fill="#ffffff" />
+            <rect x="47" y="75" width="26" height="10" rx="5" fill="#e8471c" />
+          </svg>
+        </div>
+        <h2>Affiner</h2>
+        <p>Free &middot; Private &middot; Windows</p>
+        <a class="btn-dark" href="https://github.com/minicil625/Affiner" target="_blank" rel="noopener noreferrer">
+          Get on GitHub
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Affiner</span>
+    <a href="../index.html">All 3 designs</a>
+  </footer>
+
+  <script src="./script.js"></script>
+</body>
+</html>
